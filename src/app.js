@@ -213,46 +213,54 @@ function stopHostRoomLocal() {
   mp.host.roundId = null;
   mp.host.scoredRoundId = null;
   mp.host.deletedTeamIds = [];
+  mp.host.pollInFlight = false;
   clearHostSession();
   renderAll();
+}
+
+async function pollHostOnce() {
+  if (!mp.host.code || !mp.host.hostToken || mp.mode !== 'host') return;
+  if (document.hidden || mp.host.pollInFlight) return;
+  mp.host.pollInFlight = true;
+  try {
+    const data = await fetchRoom(mp.host.code, { hostToken: mp.host.hostToken });
+    const room = data.room;
+    if (!room) return;
+    const prevPlayersSig = JSON.stringify(mp.host.players.map((p) => p.id));
+    const prevRespSig = JSON.stringify(mp.host.responses.map((r) => `${r.playerId}:${r.choiceIndex}`));
+    mp.host.players = room.players || [];
+    mp.host.responses = room.responses || [];
+
+    const merged = mergeRoomTeams(state, room.teams || []);
+    const teamsChanged = merged !== state;
+    if (teamsChanged) {
+      state = merged;
+      saveState(state);
+      renderAll();
+      syncHostToRoom();
+      return;
+    }
+
+    const nextPlayersSig = JSON.stringify(mp.host.players.map((p) => p.id));
+    const nextRespSig = JSON.stringify(mp.host.responses.map((r) => `${r.playerId}:${r.choiceIndex}`));
+    if (prevPlayersSig !== nextPlayersSig || prevRespSig !== nextRespSig) {
+      renderHostMpBanner();
+      renderQuestionStage();
+    }
+  } catch (err) {
+    if (err.status === 404 || err.status === 403) {
+      stopHostRoomLocal();
+      showToast('Live room disconnected or expired. Start a new room to continue.');
+    }
+  } finally {
+    mp.host.pollInFlight = false;
+  }
 }
 
 function startHostPolling() {
   stopHostPolling();
   if (!mp.host.code || !mp.host.hostToken) return;
-  mp.host.pollTimer = setInterval(async () => {
-    if (!mp.host.code || mp.mode !== 'host') return;
-    try {
-      const data = await fetchRoom(mp.host.code, { hostToken: mp.host.hostToken });
-      const room = data.room;
-      if (!room) return;
-      const prevPlayersSig = JSON.stringify(mp.host.players.map((p) => p.id));
-      const prevRespSig = JSON.stringify(mp.host.responses.map((r) => `${r.playerId}:${r.choiceIndex}`));
-      mp.host.players = room.players || [];
-      mp.host.responses = room.responses || [];
-
-      const merged = mergeRoomTeams(state, room.teams || []);
-      const teamsChanged = merged !== state;
-      if (teamsChanged) {
-        state = merged;
-        saveState(state);
-        renderAll();
-        return;
-      }
-
-      const nextPlayersSig = JSON.stringify(mp.host.players.map((p) => p.id));
-      const nextRespSig = JSON.stringify(mp.host.responses.map((r) => `${r.playerId}:${r.choiceIndex}`));
-      if (prevPlayersSig !== nextPlayersSig || prevRespSig !== nextRespSig) {
-        renderHostMpBanner();
-        renderQuestionStage();
-      }
-    } catch (err) {
-      if (err.status === 404 || err.status === 403) {
-        stopHostRoomLocal();
-        showToast('Live room disconnected or expired. Start a new room to continue.');
-      }
-    }
-  }, 1500);
+  mp.host.pollTimer = setInterval(pollHostOnce, 2500);
 }
 
 function stopPlayerPolling() {
@@ -262,33 +270,39 @@ function stopPlayerPolling() {
   }
 }
 
+async function pollPlayerOnce() {
+  if (mp.mode !== 'player' || !mp.player.code || !mp.player.playerId) return;
+  if (document.hidden || mp.player.pollInFlight) return;
+  mp.player.pollInFlight = true;
+  try {
+    const data = await fetchRoom(mp.player.code, { playerId: mp.player.playerId });
+    if (data.room) {
+      const prevSig = JSON.stringify(mp.player.room);
+      const nextSig = JSON.stringify(data.room);
+      if (prevSig !== nextSig) {
+        mp.player.room = data.room;
+        renderPlayerView();
+      }
+    }
+  } catch (err) {
+    if (err.status === 404) {
+      stopPlayerPolling();
+      mp.player.room = null;
+      mp.player.playerId = null;
+      mp.player.playerToken = null;
+      clearPlayerSession();
+      renderPlayerView();
+      showToast('Room closed by host.');
+    }
+  } finally {
+    mp.player.pollInFlight = false;
+  }
+}
+
 function startPlayerPolling() {
   stopPlayerPolling();
   if (!mp.player.code || !mp.player.playerId) return;
-  mp.player.pollTimer = setInterval(async () => {
-    if (mp.mode !== 'player' || !mp.player.code || !mp.player.playerId) return;
-    try {
-      const data = await fetchRoom(mp.player.code, { playerId: mp.player.playerId });
-      if (data.room) {
-        const prevSig = JSON.stringify(mp.player.room);
-        const nextSig = JSON.stringify(data.room);
-        if (prevSig !== nextSig) {
-          mp.player.room = data.room;
-          renderPlayerView();
-        }
-      }
-    } catch (err) {
-      if (err.status === 404) {
-        stopPlayerPolling();
-        mp.player.room = null;
-        mp.player.playerId = null;
-        mp.player.playerToken = null;
-        clearPlayerSession();
-        renderPlayerView();
-        showToast('Room closed by host.');
-      }
-    }
-  }, 1200);
+  mp.player.pollTimer = setInterval(pollPlayerOnce, 3000);
 }
 
 function commitState(nextState, { preserveScroll = true } = {}) {
@@ -463,7 +477,12 @@ function renderScoreboardStrip() {
   const container = document.getElementById('play-scoreboard');
   if (!container) return;
 
-  container.classList.remove('scoreboard-grid-1', 'scoreboard-grid-2', 'scoreboard-grid-compact');
+  container.classList.remove(
+    'scoreboard-grid-1',
+    'scoreboard-grid-2',
+    'scoreboard-grid-compact',
+    'scoreboard-scrollable'
+  );
 
   if (state.teams.length === 0) {
     container.classList.add('scoreboard-grid-1');
@@ -482,6 +501,7 @@ function renderScoreboardStrip() {
   if (count === 1) container.classList.add('scoreboard-grid-1');
   else if (isCompact) container.classList.add('scoreboard-grid-compact');
   else container.classList.add('scoreboard-grid-2');
+  if (count >= 10) container.classList.add('scoreboard-scrollable');
 
   const leaderId = getLeaderTeamId();
 
@@ -1734,6 +1754,15 @@ function switchTab(tabName) {
 }
 
 function bindEvents() {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (mp.mode === 'player' && mp.player.code && mp.player.playerId) {
+      pollPlayerOnce();
+    } else if (mp.mode === 'host' && mp.host.code && mp.host.hostToken) {
+      pollHostOnce();
+    }
+  });
+
   document.getElementById('btn-open-player-mode')?.addEventListener('click', () => {
     if (mp.mode === 'player') {
       exitPlayerMode();

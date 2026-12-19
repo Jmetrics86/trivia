@@ -1,11 +1,12 @@
 import {
   getQueryParam,
   getRoom,
+  getRoomPlayer,
   makeToken,
   normalizeCode,
   readJsonBody,
   sanitizePublicRoom,
-  saveRoom,
+  saveRoomPlayer,
   sendJson
 } from '../../_lib/store.js';
 
@@ -21,7 +22,11 @@ export default async function handler(req, res) {
     return sendJson(res, 400, { error: 'Room code is required.' });
   }
 
-  const room = await getRoom(code);
+  const room = await getRoom(code, {
+    includePlayers: false,
+    includeResponses: false,
+    useReadCache: false
+  });
   if (!room) {
     return sendJson(res, 404, { error: 'Room not found. Check the code with your host.' });
   }
@@ -34,14 +39,11 @@ export default async function handler(req, res) {
     }
 
     const teams = Array.isArray(room.teams) ? [...room.teams] : [];
-    const players = Array.isArray(room.players) ? [...room.players] : [];
 
     // Reconnect existing player if matching playerToken is provided
     if (body.playerId && body.playerToken) {
-      const existingPlayer = players.find(
-        (p) => p.id === body.playerId && p.playerToken === body.playerToken
-      );
-      if (existingPlayer) {
+      const existingPlayer = await getRoomPlayer(code, body.playerId, room);
+      if (existingPlayer && existingPlayer.playerToken === body.playerToken) {
         return sendJson(res, 200, {
           playerId: existingPlayer.id,
           playerToken: existingPlayer.playerToken,
@@ -71,7 +73,6 @@ export default async function handler(req, res) {
         color: chosenColor,
         score: 0
       };
-      teams.push(targetTeam);
     }
 
     const playerId = `player-${Date.now().toString(36)}-${makeToken(3)}`;
@@ -84,13 +85,10 @@ export default async function handler(req, res) {
       color: targetTeam.color,
       joinedAt: new Date().toISOString()
     };
-    players.push(newPlayer);
 
-    const saved = await saveRoom(code, {
-      ...room,
-      teams,
-      activeTeamId: room.activeTeamId || targetTeam.id,
-      players
+    const saved = await saveRoomPlayer(code, room, {
+      player: newPlayer,
+      team: targetTeam
     });
 
     return sendJson(res, 200, {

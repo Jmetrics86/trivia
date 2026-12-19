@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { del, get, list, put } from '@vercel/blob';
 
 const ROOM_TTL_SECONDS = 60 * 60 * 12; // 12 hours
+const ROOM_READ_CACHE_MS = 1500;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function getMemoryStore() {
@@ -9,6 +10,13 @@ function getMemoryStore() {
     globalThis.__ivcfRoomStore = new Map();
   }
   return globalThis.__ivcfRoomStore;
+}
+
+function getBlobReadCache() {
+  if (!globalThis.__ivcfBlobReadCache) {
+    globalThis.__ivcfBlobReadCache = new Map();
+  }
+  return globalThis.__ivcfBlobReadCache;
 }
 
 function getRedisConfig() {
@@ -66,6 +74,14 @@ function safeSegment(value) {
 
 function roomBlobPath(code) {
   return `rooms/${normalizeCode(code)}.json`;
+}
+
+function playerBlobPrefix(code) {
+  return `rooms/${normalizeCode(code)}/players/`;
+}
+
+function playerBlobPath(code, playerId) {
+  return `${playerBlobPrefix(code)}${safeSegment(playerId)}.json`;
 }
 
 function responseBlobPrefix(code, roundId) {
@@ -140,7 +156,13 @@ export function generateRoomCode(length = 5) {
   return code;
 }
 
-export async function getRoom(code) {
+export async function getRoom(code, options = {}) {
+  const {
+    includePlayers = true,
+    includeResponses = true,
+    playerId = null,
+    useReadCache = false
+  } = options;
   const clean = normalizeCode(code);
   if (!clean) return null;
 
@@ -157,25 +179,81 @@ export async function getRoom(code) {
   }
 
   if (mode === 'blob') {
-    const entry = await readPrivateJsonBlob(roomBlobPath(clean));
+    const cache = getBlobReadCache();
+    let entry = null;
+    if (useReadCache) {
+      const cached = cache.get(clean);
+      if (cached && Date.now() - cached.cachedAt < ROOM_READ_CACHE_MS) {
+        entry = cached.entry;
+      }
+    }
+    if (!entry) {
+      entry = await readPrivateJsonBlob(roomBlobPath(clean));
+      if (entry) {
+        cache.set(clean, { entry, cachedAt: Date.now() });
+      } else {
+        cache.delete(clean);
+      }
+    }
+
     if (!entry || !entry.data) return null;
     if (entry.expiresAt && entry.expiresAt <= Date.now()) {
       await deleteRoom(clean).catch(() => {});
       return null;
     }
+
     const room = { ...entry.data };
+    room.players = Array.isArray(room.players) ? [...room.players] : [];
+    room.teams = Array.isArray(room.teams) ? [...room.teams] : [];
+
+    if (includePlayers) {
+      const playerBlobs = await listAllBlobs(playerBlobPrefix(clean));
+      if (playerBlobs.length > 0) {
+        const playerRecords = await Promise.all(
+          playerBlobs.map((b) => readPrivateJsonBlob(b.pathname).catch(() => null))
+        );
+        const playersById = new Map(
+          room.players.filter((p) => p && typeof p.id === 'string').map((p) => [p.id, p])
+        );
+        const existingTeamIds = new Set(room.teams.filter((t) => t && t.id).map((t) => t.id));
+        for (const rec of playerRecords) {
+          if (rec && rec.player && typeof rec.player.id === 'string') {
+            playersById.set(rec.player.id, rec.player);
+          }
+          if (rec && rec.team && typeof rec.team.id === 'string' && !existingTeamIds.has(rec.team.id)) {
+            room.teams.push(rec.team);
+            existingTeamIds.add(rec.team.id);
+          }
+        }
+        room.players = Array.from(playersById.values());
+      }
+    }
+
     const responses = {};
-    if (room.roundId) {
-      const respBlobs = await listAllBlobs(responseBlobPrefix(clean, room.roundId));
-      const records = await Promise.all(
-        respBlobs.map((b) => readPrivateJsonBlob(b.pathname).catch(() => null))
-      );
-      for (const rec of records) {
-        if (rec && typeof rec.playerId === 'string') {
-          responses[rec.playerId] = rec;
+    if (includeResponses) {
+      if (room.currentQuestion && room.roundId) {
+        const respBlobs = await listAllBlobs(responseBlobPrefix(clean, room.roundId));
+        if (respBlobs.length > 0) {
+          const records = await Promise.all(
+            respBlobs.map((b) => readPrivateJsonBlob(b.pathname).catch(() => null))
+          );
+          for (const rec of records) {
+            if (rec && typeof rec.playerId === 'string') {
+              responses[rec.playerId] = rec;
+            }
+          }
+        }
+      }
+    } else if (playerId && room.roundId) {
+      const safePid = safeSegment(playerId);
+      if (safePid) {
+        const ownResp = await readPrivateJsonBlob(responseBlobPath(clean, room.roundId, safePid)).catch(() => null);
+        if (ownResp && typeof ownResp.playerId === 'string') {
+          responses[ownResp.playerId] = ownResp;
         }
       }
     }
+
     room.responses = responses;
     return room;
   }
@@ -207,6 +285,7 @@ export async function saveRoom(code, room) {
   }
 
   if (mode === 'blob') {
+    getBlobReadCache().delete(clean);
     // Store responses as individual blobs so concurrent player answers and host syncs never clobber each other.
     const { responses = {}, ...roomWithoutResponses } = updated;
     await writePrivateJsonBlob(roomBlobPath(clean), {
@@ -225,6 +304,61 @@ export async function saveRoom(code, room) {
     expiresAt: Date.now() + ROOM_TTL_SECONDS * 1000
   });
   return updated;
+}
+
+/** Look up a single player record without listing all players in Blob mode. */
+export async function getRoomPlayer(code, playerId, fallbackRoom = null) {
+  const clean = normalizeCode(code);
+  const safePid = safeSegment(playerId);
+  const fallback = (fallbackRoom?.players || []).find((p) => p && p.id === playerId) || null;
+  if (!clean || !safePid) return fallback;
+
+  if (getStorageMode() === 'blob') {
+    const rec = await readPrivateJsonBlob(playerBlobPath(clean, safePid)).catch(() => null);
+    if (rec && rec.player && rec.player.id === playerId) {
+      return rec.player;
+    }
+    return fallback;
+  }
+
+  return fallback;
+}
+
+/** Persist a single player join safely without clobbering concurrent joins or room state. */
+export async function saveRoomPlayer(code, room, { player, team }) {
+  const clean = normalizeCode(code);
+  if (!clean) throw new Error('Invalid room code.');
+  if (!player || typeof player.id !== 'string') {
+    throw new Error('Invalid player payload.');
+  }
+
+  const existingTeams = Array.isArray(room.teams) ? room.teams : [];
+  const nextTeams =
+    team && !existingTeams.some((t) => t && t.id === team.id)
+      ? [...existingTeams, team]
+      : existingTeams;
+  const existingPlayers = Array.isArray(room.players) ? room.players : [];
+  const nextPlayers = existingPlayers.some((p) => p && p.id === player.id)
+    ? existingPlayers
+    : [...existingPlayers, player];
+  const nextActiveTeamId = room.activeTeamId || team?.id || null;
+
+  if (getStorageMode() === 'blob') {
+    await writePrivateJsonBlob(playerBlobPath(clean, player.id), { player, team: team || null });
+    return {
+      ...room,
+      teams: nextTeams,
+      activeTeamId: nextActiveTeamId,
+      players: nextPlayers
+    };
+  }
+
+  return saveRoom(clean, {
+    ...room,
+    teams: nextTeams,
+    activeTeamId: nextActiveTeamId,
+    players: nextPlayers
+  });
 }
 
 /** Persist a single player response safely without overwriting other players' answers or room metadata. */
@@ -259,6 +393,7 @@ export async function deleteRoom(code) {
   const clean = normalizeCode(code);
   if (!clean) return false;
 
+  getBlobReadCache().delete(clean);
   const mode = getStorageMode();
 
   if (mode === 'redis') {

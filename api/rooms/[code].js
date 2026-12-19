@@ -24,21 +24,45 @@ export default async function handler(req, res) {
     return sendJson(res, 400, { error: 'Room code is required.' });
   }
 
-  const room = await getRoom(code);
-  if (!room) {
-    return sendJson(res, 404, { error: 'Room not found or expired.' });
-  }
-
   if (req.method === 'GET') {
     const token = extractHostToken(req);
-    if (token && token === room.hostToken) {
-      return sendJson(res, 200, { room: sanitizeHostRoom(room) });
-    }
     const playerId = getQueryParam(req, 'playerId');
+    if (token) {
+      const room = await getRoom(code, {
+        includePlayers: true,
+        includeResponses: true,
+        useReadCache: false
+      });
+      if (!room) {
+        return sendJson(res, 404, { error: 'Room not found or expired.' });
+      }
+      if (token === room.hostToken) {
+        return sendJson(res, 200, { room: sanitizeHostRoom(room) });
+      }
+      return sendJson(res, 200, { room: sanitizePublicRoom(room, playerId) });
+    }
+
+    const room = await getRoom(code, {
+      includePlayers: false,
+      includeResponses: false,
+      playerId,
+      useReadCache: true
+    });
+    if (!room) {
+      return sendJson(res, 404, { error: 'Room not found or expired.' });
+    }
     return sendJson(res, 200, { room: sanitizePublicRoom(room, playerId) });
   }
 
   if (req.method === 'POST') {
+    const room = await getRoom(code, {
+      includePlayers: true,
+      includeResponses: true,
+      useReadCache: false
+    });
+    if (!room) {
+      return sendJson(res, 404, { error: 'Room not found or expired.' });
+    }
     try {
       const body = await readJsonBody(req);
       const token = extractHostToken(req, body);

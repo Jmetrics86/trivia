@@ -1,6 +1,7 @@
 import {
   getQueryParam,
   getRoom,
+  getRoomPlayer,
   normalizeCode,
   readJsonBody,
   sanitizePublicRoom,
@@ -18,19 +19,22 @@ export default async function handler(req, res) {
     return sendJson(res, 400, { error: 'Room code is required.' });
   }
 
-  const room = await getRoom(code);
-  if (!room) {
-    return sendJson(res, 404, { error: 'Room not found or expired.' });
-  }
-
   try {
     const body = await readJsonBody(req);
     const { playerId, playerToken, choiceIndex, roundId } = body;
 
-    const player = (room.players || []).find(
-      (p) => p.id === playerId && p.playerToken === playerToken
-    );
-    if (!player) {
+    const room = await getRoom(code, {
+      includePlayers: false,
+      includeResponses: false,
+      playerId,
+      useReadCache: false
+    });
+    if (!room) {
+      return sendJson(res, 404, { error: 'Room not found or expired.' });
+    }
+
+    const player = await getRoomPlayer(code, playerId, room);
+    if (!player || player.playerToken !== playerToken) {
       return sendJson(res, 403, { error: 'Invalid player session. Please rejoin the room.' });
     }
 

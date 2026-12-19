@@ -259,6 +259,12 @@ textarea:focus-visible {
   gap: 6px;
 }
 
+.scoreboard-strip.scoreboard-scrollable {
+  max-height: 176px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
 .score-pill {
   width: 100%;
   min-width: 0;
@@ -1718,6 +1724,8 @@ textarea:focus-visible {
   flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 10px;
+  max-height: 140px;
+  overflow-y: auto;
 }
 
 .live-resp-chip {

@@ -227,3 +227,121 @@ test('end-to-end multiplayer room lifecycle over HTTP API', async () => {
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('handles 30 concurrent player joins and 30 concurrent answers with zero drops', async () => {
+  const server = createAppServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const createRes = await fetch(`${baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        teams: [{ id: 'team-host', name: 'Host Team', color: '#A8302D', score: 0 }],
+        settings: { scoringMode: 'difficulty', wrongPenalty: false }
+      })
+    });
+    assert.equal(createRes.status, 201);
+    const { code, hostToken } = await createRes.json();
+
+    // 30 simultaneous joins
+    const joins = await Promise.all(
+      Array.from({ length: 30 }, (_, i) =>
+        fetch(`${baseUrl}/api/rooms/${code}/join`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: `Athlete ${i + 1}`, color: '#518D9E' })
+        }).then(async (res) => {
+          assert.equal(res.status, 200);
+          return res.json();
+        })
+      )
+    );
+    assert.equal(joins.length, 30);
+
+    // Host polls and sees all 30 players
+    const hostAfterJoin = await fetch(`${baseUrl}/api/rooms/${code}`, {
+      headers: { Authorization: `Bearer ${hostToken}` }
+    }).then((r) => r.json());
+    assert.equal(hostAfterJoin.room.players.length, 30);
+
+    // Host pushes a question
+    const syncRes = await fetch(`${baseUrl}/api/rooms/${code}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${hostToken}`
+      },
+      body: JSON.stringify({
+        action: 'sync',
+        roundId: 'round-30',
+        choicesShown: true,
+        revealed: false,
+        currentQuestion: {
+          id: 'q-30',
+          category: 'food',
+          difficulty: 'easy',
+          points: 100,
+          question: 'How many kcal per gram of fat?',
+          choices: ['4', '6', '7', '9'],
+          answerIndex: 3,
+          explanation: 'Fat provides 9 kcal/g.'
+        }
+      })
+    });
+    assert.equal(syncRes.status, 200);
+
+    // 30 simultaneous answers
+    const answers = await Promise.all(
+      joins.map((p, i) =>
+        fetch(`${baseUrl}/api/rooms/${code}/answer`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            playerId: p.playerId,
+            playerToken: p.playerToken,
+            choiceIndex: i % 4,
+            roundId: 'round-30'
+          })
+        }).then(async (res) => {
+          assert.equal(res.status, 200);
+          return res.json();
+        })
+      )
+    );
+    assert.equal(answers.length, 30);
+
+    // Host sees all 30 answers
+    const hostAfterAns = await fetch(`${baseUrl}/api/rooms/${code}`, {
+      headers: { Authorization: `Bearer ${hostToken}` }
+    }).then((r) => r.json());
+    assert.equal(hostAfterAns.room.responses.length, 30);
+
+    // Player poll before reveal only reveals their own choiceIndex
+    const samplePlayer = joins[7];
+    const playerPoll = await fetch(`${baseUrl}/api/rooms/${code}?playerId=${samplePlayer.playerId}`)
+      .then((r) => r.json());
+    assert.equal(playerPoll.room.currentQuestion.answerIndex, undefined);
+    const leakedOthers = playerPoll.room.responses.filter(
+      (r) => r.playerId !== samplePlayer.playerId && r.choiceIndex !== undefined
+    );
+    assert.equal(leakedOthers.length, 0);
+    const ownResp = playerPoll.room.responses.find((r) => r.playerId === samplePlayer.playerId);
+    assert.equal(ownResp.choiceIndex, 7 % 4);
+
+    // Clean up
+    await fetch(`${baseUrl}/api/rooms/${code}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${hostToken}`
+      },
+      body: JSON.stringify({ action: 'close' })
+    });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
