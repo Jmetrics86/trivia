@@ -66,10 +66,67 @@ function roomKey(code) {
   return `ivcf:room:${normalizeCode(code)}`;
 }
 
+function roomPlayersKey(code) {
+  return `ivcf:room:${normalizeCode(code)}:players`;
+}
+
+function roomResponsesKey(code, roundId) {
+  return `ivcf:room:${normalizeCode(code)}:resp:${safeSegment(roundId)}`;
+}
+
 function safeSegment(value) {
   return String(value || '')
     .replace(/[^a-zA-Z0-9_-]/g, '')
     .slice(0, 64);
+}
+
+function parseRedisJson(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function parseRedisHash(raw) {
+  const values = [];
+  if (Array.isArray(raw)) {
+    for (let i = 1; i < raw.length; i += 2) {
+      const parsed = parseRedisJson(raw[i]);
+      if (parsed) values.push(parsed);
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const val of Object.values(raw)) {
+      const parsed = parseRedisJson(val);
+      if (parsed) values.push(parsed);
+    }
+  }
+  return values;
+}
+
+function mergePlayerRecords(room, playerRecords) {
+  const playersById = new Map(
+    (Array.isArray(room.players) ? room.players : [])
+      .filter((p) => p && typeof p.id === 'string')
+      .map((p) => [p.id, p])
+  );
+  const existingTeamIds = new Set(
+    (Array.isArray(room.teams) ? room.teams : [])
+      .filter((t) => t && t.id)
+      .map((t) => t.id)
+  );
+  for (const rec of playerRecords) {
+    if (rec && rec.player && typeof rec.player.id === 'string') {
+      playersById.set(rec.player.id, rec.player);
+    }
+    if (rec && rec.team && typeof rec.team.id === 'string' && !existingTeamIds.has(rec.team.id)) {
+      room.teams.push(rec.team);
+      existingTeamIds.add(rec.team.id);
+    }
+  }
+  room.players = Array.from(playersById.values());
 }
 
 function roomBlobPath(code) {
@@ -170,12 +227,44 @@ export async function getRoom(code, options = {}) {
 
   if (mode === 'redis') {
     const raw = await redisCommand(['GET', roomKey(clean)]);
-    if (!raw) return null;
-    try {
-      return typeof raw === 'string' ? JSON.parse(raw) : raw;
-    } catch {
-      return null;
+    const parsed = parseRedisJson(raw);
+    if (!parsed) return null;
+
+    const room = { ...parsed };
+    room.players = Array.isArray(room.players) ? [...room.players] : [];
+    room.teams = Array.isArray(room.teams) ? [...room.teams] : [];
+
+    if (includePlayers) {
+      const playersRaw = await redisCommand(['HGETALL', roomPlayersKey(clean)]);
+      const playerRecords = parseRedisHash(playersRaw);
+      if (playerRecords.length > 0) {
+        mergePlayerRecords(room, playerRecords);
+      }
     }
+
+    const responses = {};
+    if (includeResponses) {
+      if (room.currentQuestion && room.roundId) {
+        const respRaw = await redisCommand(['HGETALL', roomResponsesKey(clean, room.roundId)]);
+        for (const rec of parseRedisHash(respRaw)) {
+          if (rec && typeof rec.playerId === 'string') {
+            responses[rec.playerId] = rec;
+          }
+        }
+      }
+    } else if (playerId && room.roundId) {
+      const safePid = safeSegment(playerId);
+      if (safePid) {
+        const ownRaw = await redisCommand(['HGET', roomResponsesKey(clean, room.roundId), safePid]);
+        const ownResp = parseRedisJson(ownRaw);
+        if (ownResp && typeof ownResp.playerId === 'string') {
+          responses[ownResp.playerId] = ownResp;
+        }
+      }
+    }
+
+    room.responses = responses;
+    return room;
   }
 
   if (mode === 'blob') {
@@ -212,20 +301,7 @@ export async function getRoom(code, options = {}) {
         const playerRecords = await Promise.all(
           playerBlobs.map((b) => readPrivateJsonBlob(b.pathname).catch(() => null))
         );
-        const playersById = new Map(
-          room.players.filter((p) => p && typeof p.id === 'string').map((p) => [p.id, p])
-        );
-        const existingTeamIds = new Set(room.teams.filter((t) => t && t.id).map((t) => t.id));
-        for (const rec of playerRecords) {
-          if (rec && rec.player && typeof rec.player.id === 'string') {
-            playersById.set(rec.player.id, rec.player);
-          }
-          if (rec && rec.team && typeof rec.team.id === 'string' && !existingTeamIds.has(rec.team.id)) {
-            room.teams.push(rec.team);
-            existingTeamIds.add(rec.team.id);
-          }
-        }
-        room.players = Array.from(playersById.values());
+        mergePlayerRecords(room, playerRecords);
       }
     }
 
@@ -280,8 +356,18 @@ export async function saveRoom(code, room) {
   const mode = getStorageMode();
 
   if (mode === 'redis') {
-    await redisCommand(['SETEX', roomKey(clean), ROOM_TTL_SECONDS, JSON.stringify(updated)]);
-    return updated;
+    // Store responses in a separate Redis hash so host syncs never overwrite in-flight player answers.
+    const { responses = {}, ...roomWithoutResponses } = updated;
+    await redisCommand([
+      'SETEX',
+      roomKey(clean),
+      ROOM_TTL_SECONDS,
+      JSON.stringify({ ...roomWithoutResponses, responses: {} })
+    ]);
+    return {
+      ...updated,
+      responses: responses && typeof responses === 'object' ? responses : {}
+    };
   }
 
   if (mode === 'blob') {
@@ -306,14 +392,25 @@ export async function saveRoom(code, room) {
   return updated;
 }
 
-/** Look up a single player record without listing all players in Blob mode. */
+/** Look up a single player record without listing all players in Redis/Blob mode. */
 export async function getRoomPlayer(code, playerId, fallbackRoom = null) {
   const clean = normalizeCode(code);
   const safePid = safeSegment(playerId);
   const fallback = (fallbackRoom?.players || []).find((p) => p && p.id === playerId) || null;
   if (!clean || !safePid) return fallback;
 
-  if (getStorageMode() === 'blob') {
+  const mode = getStorageMode();
+
+  if (mode === 'redis') {
+    const raw = await redisCommand(['HGET', roomPlayersKey(clean), safePid]);
+    const rec = parseRedisJson(raw);
+    if (rec && rec.player && rec.player.id === playerId) {
+      return rec.player;
+    }
+    return fallback;
+  }
+
+  if (mode === 'blob') {
     const rec = await readPrivateJsonBlob(playerBlobPath(clean, safePid)).catch(() => null);
     if (rec && rec.player && rec.player.id === playerId) {
       return rec.player;
@@ -343,7 +440,21 @@ export async function saveRoomPlayer(code, room, { player, team }) {
     : [...existingPlayers, player];
   const nextActiveTeamId = room.activeTeamId || team?.id || null;
 
-  if (getStorageMode() === 'blob') {
+  const mode = getStorageMode();
+
+  if (mode === 'redis') {
+    const pKey = roomPlayersKey(clean);
+    await redisCommand(['HSET', pKey, safeSegment(player.id), JSON.stringify({ player, team: team || null })]);
+    await redisCommand(['EXPIRE', pKey, ROOM_TTL_SECONDS]);
+    return {
+      ...room,
+      teams: nextTeams,
+      activeTeamId: nextActiveTeamId,
+      players: nextPlayers
+    };
+  }
+
+  if (mode === 'blob') {
     await writePrivateJsonBlob(playerBlobPath(clean, player.id), { player, team: team || null });
     return {
       ...room,
@@ -374,7 +485,20 @@ export async function saveRoomResponse(code, room, response) {
     [response.playerId]: response
   };
 
-  if (getStorageMode() === 'blob') {
+  const mode = getStorageMode();
+
+  if (mode === 'redis') {
+    if (!room.roundId) throw new Error('No active round.');
+    const rKey = roomResponsesKey(clean, room.roundId);
+    await redisCommand(['HSET', rKey, safeSegment(response.playerId), JSON.stringify(response)]);
+    await redisCommand(['EXPIRE', rKey, ROOM_TTL_SECONDS]);
+    return {
+      ...room,
+      responses: nextResponses
+    };
+  }
+
+  if (mode === 'blob') {
     if (!room.roundId) throw new Error('No active round.');
     await writePrivateJsonBlob(responseBlobPath(clean, room.roundId, response.playerId), response);
     return {
@@ -397,7 +521,13 @@ export async function deleteRoom(code) {
   const mode = getStorageMode();
 
   if (mode === 'redis') {
-    await redisCommand(['DEL', roomKey(clean)]);
+    const raw = await redisCommand(['GET', roomKey(clean)]).catch(() => null);
+    const parsed = parseRedisJson(raw);
+    const keys = [roomKey(clean), roomPlayersKey(clean)];
+    if (parsed && parsed.roundId) {
+      keys.push(roomResponsesKey(clean, parsed.roundId));
+    }
+    await redisCommand(['DEL', ...keys]);
     return true;
   }
 
