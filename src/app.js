@@ -16,14 +16,31 @@ import {
   importBackup,
   loadState,
   logsToCsv,
+  makeId,
+  mergeRoomTeams,
   pullRandomQuestion,
   recordQuestionOutcome,
   renameTeam,
   resetDeck,
   resetScores,
   saveState,
+  scoreMultiplayerRound,
   setActiveTeam
 } from './state.js';
+import {
+  clearHostSession,
+  clearPlayerSession,
+  closeHostRoom,
+  createRoom,
+  fetchRoom,
+  joinRoom,
+  loadHostSession,
+  loadPlayerSession,
+  saveHostSession,
+  savePlayerSession,
+  submitPlayerAnswer,
+  syncHostRoom
+} from './multiplayer.js';
 
 const ICONS = {
   all: '<svg class="cat-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8zm0-13a5 5 0 1 0 5 5 5 5 0 0 0-5-5zm0 8a3 3 0 1 1 3-3 3 3 0 0 1-3 3z"/></svg>',
@@ -110,14 +127,188 @@ function getTeamRankMap() {
   return rankMap;
 }
 
+const mp = {
+  mode: 'host', // 'host' | 'player'
+  host: {
+    code: null,
+    hostToken: null,
+    players: [],
+    responses: [],
+    roundId: null,
+    scoredRoundId: null,
+    deletedTeamIds: [],
+    pollTimer: null
+  },
+  player: {
+    code: '',
+    playerId: null,
+    playerToken: null,
+    teamId: null,
+    name: '',
+    room: null,
+    joinCodeInput: '',
+    joinNameInput: '',
+    joinColor: TEAM_COLORS[0].hex,
+    submitting: false,
+    pollTimer: null
+  }
+};
+
+function getHostSyncPayload() {
+  const q = getCurrentQuestion();
+  return {
+    teams: state.teams,
+    activeTeamId: state.activeTeamId,
+    settings: state.settings,
+    currentQuestion: q
+      ? {
+          id: q.id,
+          category: q.category,
+          difficulty: q.difficulty,
+          points: getQuestionPoints(q, state.settings),
+          question: q.question,
+          choices: q.choices,
+          answerIndex: q.answerIndex,
+          explanation: q.explanation || ''
+        }
+      : null,
+    choicesShown: Boolean(ui.choicesShown),
+    revealed: Boolean(ui.revealed),
+    roundId: mp.host.roundId,
+    scoredRoundId: mp.host.scoredRoundId,
+    deletedTeamIds: mp.host.deletedTeamIds
+  };
+}
+
+async function syncHostToRoom() {
+  if (!mp.host.code || !mp.host.hostToken) return;
+  try {
+    const res = await syncHostRoom(mp.host.code, mp.host.hostToken, getHostSyncPayload());
+    if (res.room) {
+      mp.host.players = res.room.players || [];
+      mp.host.responses = res.room.responses || [];
+      mp.host.deletedTeamIds = [];
+    }
+  } catch (err) {
+    if (err.status === 404 || err.status === 403) {
+      stopHostRoomLocal();
+      showToast('Live room expired or closed.');
+    }
+  }
+}
+
+function stopHostPolling() {
+  if (mp.host.pollTimer) {
+    clearInterval(mp.host.pollTimer);
+    mp.host.pollTimer = null;
+  }
+}
+
+function stopHostRoomLocal() {
+  stopHostPolling();
+  mp.host.code = null;
+  mp.host.hostToken = null;
+  mp.host.players = [];
+  mp.host.responses = [];
+  mp.host.roundId = null;
+  mp.host.scoredRoundId = null;
+  mp.host.deletedTeamIds = [];
+  clearHostSession();
+  renderAll();
+}
+
+function startHostPolling() {
+  stopHostPolling();
+  if (!mp.host.code || !mp.host.hostToken) return;
+  mp.host.pollTimer = setInterval(async () => {
+    if (!mp.host.code || mp.mode !== 'host') return;
+    try {
+      const data = await fetchRoom(mp.host.code, { hostToken: mp.host.hostToken });
+      const room = data.room;
+      if (!room) return;
+      const prevPlayersSig = JSON.stringify(mp.host.players.map((p) => p.id));
+      const prevRespSig = JSON.stringify(mp.host.responses.map((r) => `${r.playerId}:${r.choiceIndex}`));
+      mp.host.players = room.players || [];
+      mp.host.responses = room.responses || [];
+
+      const merged = mergeRoomTeams(state, room.teams || []);
+      const teamsChanged = merged !== state;
+      if (teamsChanged) {
+        state = merged;
+        saveState(state);
+        renderAll();
+        return;
+      }
+
+      const nextPlayersSig = JSON.stringify(mp.host.players.map((p) => p.id));
+      const nextRespSig = JSON.stringify(mp.host.responses.map((r) => `${r.playerId}:${r.choiceIndex}`));
+      if (prevPlayersSig !== nextPlayersSig || prevRespSig !== nextRespSig) {
+        renderHostMpBanner();
+        renderQuestionStage();
+      }
+    } catch (err) {
+      if (err.status === 404 || err.status === 403) {
+        stopHostRoomLocal();
+        showToast('Live room disconnected or expired. Start a new room to continue.');
+      }
+    }
+  }, 1500);
+}
+
+function stopPlayerPolling() {
+  if (mp.player.pollTimer) {
+    clearInterval(mp.player.pollTimer);
+    mp.player.pollTimer = null;
+  }
+}
+
+function startPlayerPolling() {
+  stopPlayerPolling();
+  if (!mp.player.code || !mp.player.playerId) return;
+  mp.player.pollTimer = setInterval(async () => {
+    if (mp.mode !== 'player' || !mp.player.code || !mp.player.playerId) return;
+    try {
+      const data = await fetchRoom(mp.player.code, { playerId: mp.player.playerId });
+      if (data.room) {
+        const prevSig = JSON.stringify(mp.player.room);
+        const nextSig = JSON.stringify(data.room);
+        if (prevSig !== nextSig) {
+          mp.player.room = data.room;
+          renderPlayerView();
+        }
+      }
+    } catch (err) {
+      if (err.status === 404) {
+        stopPlayerPolling();
+        mp.player.room = null;
+        mp.player.playerId = null;
+        mp.player.playerToken = null;
+        clearPlayerSession();
+        renderPlayerView();
+        showToast('Room closed by host.');
+      }
+    }
+  }, 1200);
+}
+
 function commitState(nextState, { preserveScroll = true } = {}) {
   const prevY = preserveScroll ? window.scrollY : 0;
+  const prevTeamIds = new Set(state.teams.map((t) => t.id));
+  const nextTeamIds = new Set(nextState.teams.map((t) => t.id));
+  for (const id of prevTeamIds) {
+    if (!nextTeamIds.has(id) && !mp.host.deletedTeamIds.includes(id)) {
+      mp.host.deletedTeamIds.push(id);
+    }
+  }
   state = nextState;
   saveState(state);
   if (!state.teams.some((t) => t.id === ui.awardTargetTeamId)) {
     ui.awardTargetTeamId = state.activeTeamId ?? state.teams[0]?.id ?? null;
   }
   renderAll();
+  if (mp.host.code) {
+    syncHostToRoom();
+  }
   if (preserveScroll && Math.abs(window.scrollY - prevY) > 4) {
     window.scrollTo(0, prevY);
   }
@@ -237,6 +428,9 @@ function pullNextQuestion() {
   ui.choicesShown = state.settings.showChoicesByDefault;
   ui.awardTargetTeamId = state.activeTeamId ?? state.teams[0]?.id ?? null;
   ui.lastPulledId = question.id;
+  mp.host.roundId = makeId('round');
+  mp.host.responses = [];
+  mp.host.scoredRoundId = null;
   commitState({ ...state, currentQuestionId: question.id }, { preserveScroll: false });
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -645,6 +839,40 @@ function renderQuestionStage() {
     ? '<span class="steal-hint">Open for Steal!</span>'
     : '';
 
+  const liveResponsesHtml = mp.host.code
+    ? `
+      <div class="live-responses-panel">
+        <div class="live-responses-header">
+          <span class="live-responses-title">Live Player Responses</span>
+          <span class="live-responses-count">${mp.host.responses.length} / ${mp.host.players.length} answered</span>
+        </div>
+        <div class="live-response-chips">
+          ${
+            mp.host.responses.length === 0
+              ? '<span class="setting-help">Waiting for players to lock in A–D on their phones...</span>'
+              : [...mp.host.responses]
+                  .sort((a, b) => String(a.answeredAt || '').localeCompare(String(b.answeredAt || '')))
+                  .map((r, idx) => {
+                    const letter = CHOICE_LETTERS[r.choiceIndex] || '?';
+                    const isRight = r.choiceIndex === q.answerIndex;
+                    const cls = ui.revealed ? (isRight ? 'is-correct' : 'is-wrong') : '';
+                    const suffix = ui.revealed ? ` • ${letter} ${isRight ? '✓' : '✕'}` : ' • Locked';
+                    return `<span class="live-resp-chip ${cls}"><span class="live-resp-rank">#${idx + 1}</span>${escapeHtml(r.playerName)}${suffix}</span>`;
+                  })
+                  .join('')
+          }
+        </div>
+        ${
+          mp.host.responses.length > 0 && mp.host.scoredRoundId !== mp.host.roundId
+            ? `<button type="button" class="btn btn-primary btn-sm btn-full" id="btn-score-live-round">Reveal &amp; Score All Live Answers</button>`
+            : mp.host.scoredRoundId === mp.host.roundId
+              ? '<div class="setting-help">Live round scored! Pull a new question when ready.</div>'
+              : ''
+        }
+      </div>
+    `
+    : '';
+
   stage.innerHTML = `
     <div class="q-meta-row">
       <div class="badge-group">
@@ -660,6 +888,7 @@ function renderQuestionStage() {
     ${choicesHtml}
     ${revealBarHtml}
     ${explanationHtml}
+    ${liveResponsesHtml}
 
     <div class="award-panel">
       <div class="award-header">
@@ -690,12 +919,28 @@ function renderQuestionStage() {
   document.getElementById('btn-show-choices')?.addEventListener('click', () => {
     ui.choicesShown = true;
     renderQuestionStage();
+    syncHostToRoom();
   });
 
   document.getElementById('btn-reveal-answer')?.addEventListener('click', () => {
     ui.choicesShown = true;
     ui.revealed = true;
     renderQuestionStage();
+    syncHostToRoom();
+  });
+
+  document.getElementById('btn-score-live-round')?.addEventListener('click', () => {
+    ui.choicesShown = true;
+    ui.revealed = true;
+    mp.host.scoredRoundId = mp.host.roundId;
+    const { state: next, summary } = scoreMultiplayerRound(state, {
+      question: q,
+      responses: mp.host.responses
+    });
+    commitState(next);
+    showToast(
+      `Scored ${summary.totalResponses} team(s): ${summary.correctCount} right, ${summary.wrongCount} wrong.`
+    );
   });
 
   stage.querySelectorAll('[data-award-team]').forEach((btn) => {
@@ -1000,6 +1245,7 @@ function renderLogsTab() {
 }
 
 function renderAdminTab() {
+  const buzzerMode = document.getElementById('setting-buzzer-mode');
   const scoringMode = document.getElementById('setting-scoring-mode');
   const flatRow = document.getElementById('flat-points-row');
   const flatInput = document.getElementById('setting-flat-points');
@@ -1007,6 +1253,7 @@ function renderAdminTab() {
   const rotateToggle = document.getElementById('setting-auto-rotate');
   const showChoicesToggle = document.getElementById('setting-show-choices');
 
+  if (buzzerMode) buzzerMode.value = state.settings.buzzerMode ? 'buzzer' : 'non-buzzer';
   if (scoringMode) scoringMode.value = state.settings.scoringMode;
   if (flatRow) flatRow.hidden = state.settings.scoringMode !== 'flat';
   if (flatInput) flatInput.value = String(state.settings.flatPoints);
@@ -1063,14 +1310,407 @@ function renderAdminTab() {
   }
 }
 
+function renderHostMpBanner() {
+  const banner = document.getElementById('host-mp-banner');
+  if (!banner) return;
+
+  if (!state.settings.buzzerMode && !mp.host.code) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+
+  if (!mp.host.code) {
+    banner.innerHTML = `
+      <div class="mp-banner-idle">
+        <div>
+          <div class="mp-banner-title">Live Multiplayer</div>
+          <div class="mp-banner-sub">Host a room so players can join &amp; answer on their phones</div>
+        </div>
+        <div class="mp-banner-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-host-room">Host Live Room</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-join-room-inline">Join Room</button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btn-host-room')?.addEventListener('click', async () => {
+      try {
+        if (!mp.host.roundId && state.currentQuestionId) {
+          mp.host.roundId = makeId('round');
+        }
+        const res = await createRoom(getHostSyncPayload());
+        mp.host.code = res.code;
+        mp.host.hostToken = res.hostToken;
+        mp.host.players = res.room?.players || [];
+        mp.host.responses = res.room?.responses || [];
+        saveHostSession({ code: res.code, hostToken: res.hostToken });
+        startHostPolling();
+        renderAll();
+        showToast(`Live room ${res.code} created!`);
+      } catch (err) {
+        showToast(err.message || 'Could not start live room.');
+      }
+    });
+
+    document.getElementById('btn-join-room-inline')?.addEventListener('click', () => {
+      enterPlayerMode();
+    });
+    return;
+  }
+
+  banner.innerHTML = `
+    <div class="mp-banner-live">
+      <div class="mp-live-top">
+        <div class="mp-code-group">
+          <span class="mp-live-dot" aria-hidden="true"></span>
+          <span class="mp-room-code" id="host-room-code">${escapeHtml(mp.host.code)}</span>
+          <span class="mp-players-pill">${mp.host.players.length} player${mp.host.players.length === 1 ? '' : 's'}</span>
+        </div>
+        <div class="mp-banner-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-join-link">Copy Join Link</button>
+          <button type="button" class="btn btn-danger-outline btn-sm" id="btn-close-room">End Room</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btn-copy-join-link')?.addEventListener('click', async () => {
+    const joinUrl = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(mp.host.code)}`;
+    try {
+      await navigator.clipboard.writeText(joinUrl);
+      showToast(`Copied join link for ${mp.host.code}!`);
+    } catch {
+      showToast(`Room code: ${mp.host.code}`);
+    }
+  });
+
+  document.getElementById('btn-close-room')?.addEventListener('click', async () => {
+    const code = mp.host.code;
+    const token = mp.host.hostToken;
+    stopHostRoomLocal();
+    try {
+      await closeHostRoom(code, token);
+    } catch {
+      // ignore if already expired
+    }
+    showToast('Live room ended.');
+  });
+}
+
+function enterPlayerMode(prefillCode = '') {
+  mp.mode = 'player';
+  if (prefillCode) {
+    mp.player.joinCodeInput = prefillCode.toUpperCase();
+  }
+  if (mp.player.code && mp.player.playerId) {
+    startPlayerPolling();
+  }
+  renderAll();
+}
+
+function exitPlayerMode() {
+  stopPlayerPolling();
+  mp.mode = 'host';
+  if (mp.host.code) {
+    startHostPolling();
+  }
+  renderAll();
+}
+
+function renderPlayerView() {
+  const container = document.getElementById('player-view');
+  const bottomNav = document.querySelector('.bottom-nav');
+  const modeBtn = document.getElementById('btn-open-player-mode');
+  const deckPill = document.getElementById('deck-counter-pill');
+
+  const isPlayer = mp.mode === 'player';
+  if (container) container.hidden = !isPlayer;
+  if (bottomNav) bottomNav.hidden = isPlayer;
+  if (deckPill) deckPill.hidden = isPlayer;
+  if (modeBtn) {
+    modeBtn.textContent = isPlayer ? 'Host Mode' : 'Join Room';
+    modeBtn.hidden = !isPlayer && !state.settings.buzzerMode;
+  }
+
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    if (isPlayer) {
+      panel.hidden = true;
+    } else {
+      const match = panel.id === `tab-${ui.activeTab}`;
+      panel.hidden = !match;
+    }
+  });
+
+  if (!isPlayer || !container) return;
+
+  if (!mp.player.playerId || !mp.player.room) {
+    container.innerHTML = `
+      <section class="card">
+        <div class="section-header-row">
+          <h2 class="section-title">Join Live Trivia</h2>
+          <button type="button" class="text-link-btn" id="btn-back-to-host">Back to Host</button>
+        </div>
+        <form id="player-join-form" class="stack-form">
+          <div>
+            <label for="player-code-input" class="field-label">Room Code</label>
+            <input
+              id="player-code-input"
+              type="text"
+              class="input player-code-input"
+              placeholder="e.g. K7M2P"
+              maxlength="8"
+              autocomplete="off"
+              value="${escapeHtml(mp.player.joinCodeInput)}"
+              required
+            />
+          </div>
+          <div>
+            <label for="player-name-input" class="field-label">Your Name or Team Name</label>
+            <input
+              id="player-name-input"
+              type="text"
+              class="input"
+              placeholder="e.g. Coach Mike, 6AM Crew"
+              maxlength="32"
+              autocomplete="off"
+              value="${escapeHtml(mp.player.joinNameInput)}"
+              required
+            />
+          </div>
+          <div>
+            <span class="field-label">Team Color</span>
+            <div class="color-picker-row" id="player-color-picker">
+              ${TEAM_COLORS.map(
+                (c) => `
+                <button
+                  type="button"
+                  class="color-swatch ${mp.player.joinColor === c.hex ? 'selected' : ''}"
+                  style="background:${escapeHtml(c.hex)}"
+                  data-player-color="${escapeHtml(c.hex)}"
+                  aria-label="${escapeHtml(c.label)}"
+                ></button>
+              `
+              ).join('')}
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-full">Join Game</button>
+        </form>
+      </section>
+    `;
+
+    document.getElementById('btn-back-to-host')?.addEventListener('click', exitPlayerMode);
+    container.querySelectorAll('[data-player-color]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        mp.player.joinColor = btn.getAttribute('data-player-color');
+        renderPlayerView();
+      });
+    });
+
+    document.getElementById('player-join-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = (document.getElementById('player-code-input')?.value || '').trim().toUpperCase();
+      const name = (document.getElementById('player-name-input')?.value || '').trim();
+      mp.player.joinCodeInput = code;
+      mp.player.joinNameInput = name;
+      if (!code || !name) {
+        showToast('Enter both a room code and your name.');
+        return;
+      }
+      try {
+        const res = await joinRoom(code, {
+          name,
+          color: mp.player.joinColor
+        });
+        mp.player.code = code;
+        mp.player.playerId = res.playerId;
+        mp.player.playerToken = res.playerToken;
+        mp.player.teamId = res.teamId;
+        mp.player.name = name;
+        mp.player.room = res.room;
+        savePlayerSession({
+          code,
+          playerId: res.playerId,
+          playerToken: res.playerToken,
+          teamId: res.teamId,
+          name
+        });
+        startPlayerPolling();
+        renderPlayerView();
+        showToast(`Joined room ${code}!`);
+      } catch (err) {
+        showToast(err.message || 'Could not join room.');
+      }
+    });
+    return;
+  }
+
+  const room = mp.player.room;
+  const myTeam = (room.teams || []).find((t) => t.id === mp.player.teamId);
+  const myScore = myTeam ? myTeam.score : 0;
+  const q = room.currentQuestion;
+  const myResponse = (room.responses || []).find((r) => r.playerId === mp.player.playerId);
+
+  let questionHtml = `
+    <div class="question-empty">
+      ${ICONS.ready}
+      <h3>Waiting for Host</h3>
+      <p>Hang tight — the next question will appear here automatically.</p>
+    </div>
+  `;
+
+  if (q) {
+    const diffKey = Object.prototype.hasOwnProperty.call(DIFFICULTY_LABELS, q.difficulty)
+      ? q.difficulty
+      : 'medium';
+    const diffLabel = DIFFICULTY_LABELS[diffKey];
+    const catName = getCategoryLabel(q.category, false);
+
+    let bodyHtml = '';
+    if (!room.choicesShown) {
+      bodyHtml = '<div class="player-status-banner">Host is reading the question... Choices will appear shortly.</div>';
+    } else {
+      const choicesMarkup = (q.choices || [])
+        .map((choice, idx) => {
+          let cls = 'choice-btn';
+          if (room.revealed) {
+            if (idx === q.answerIndex) cls += ' is-correct';
+            else if (myResponse && myResponse.choiceIndex === idx) cls += ' is-wrong';
+            else cls += ' is-dimmed';
+          } else if (myResponse && myResponse.choiceIndex === idx) {
+            cls += ' is-correct';
+          }
+          const disabled = room.revealed || Boolean(myResponse) || mp.player.submitting ? 'disabled' : '';
+          const marker = room.revealed && idx === q.answerIndex ? '✓' : CHOICE_LETTERS[idx];
+          return `
+            <button type="button" class="${cls}" data-player-choice="${idx}" ${disabled}>
+              <span class="choice-letter">${marker}</span>
+              <span>${escapeHtml(choice)}</span>
+            </button>
+          `;
+        })
+        .join('');
+
+      let statusHtml = '';
+      if (room.revealed) {
+        if (myResponse && myResponse.choiceIndex === q.answerIndex) {
+          statusHtml = `<div class="player-status-banner is-correct">✓ Correct! (+${q.points} pts)</div>`;
+        } else if (myResponse) {
+          statusHtml = '<div class="player-status-banner is-wrong">✕ Incorrect</div>';
+        } else {
+          statusHtml = '<div class="player-status-banner">Answer revealed!</div>';
+        }
+      } else if (myResponse) {
+        statusHtml = '<div class="player-status-banner is-locked">Answer locked in! Waiting for host to reveal...</div>';
+      }
+
+      const expHtml = room.revealed && q.explanation
+        ? `<div class="explanation-box"><strong>✓ ${CHOICE_LETTERS[q.answerIndex]}: ${escapeHtml(q.choices[q.answerIndex])}</strong>${escapeHtml(q.explanation)}</div>`
+        : '';
+
+      bodyHtml = `<div class="choices-list">${choicesMarkup}</div>${statusHtml}${expHtml}`;
+    }
+
+    questionHtml = `
+      <div class="q-meta-row">
+        <div class="badge-group">
+          <span class="badge badge-cat">${escapeHtml(catName)}</span>
+          <span class="badge badge-${diffKey}">${escapeHtml(diffLabel)} • ${q.points} PTS</span>
+        </div>
+      </div>
+      <p class="q-prompt">${escapeHtml(q.question)}</p>
+      ${bodyHtml}
+    `;
+  }
+
+  const sortedTeams = [...(room.teams || [])].sort((a, b) => b.score - a.score);
+
+  container.innerHTML = `
+    <section class="card">
+      <div class="player-top-bar">
+        <div class="player-identity-pill">
+          <span class="team-dot" style="background:${escapeHtml(myTeam?.color || '#212A59')}"></span>
+          <span>${escapeHtml(mp.player.name)}</span>
+          <span class="mp-players-pill">${escapeHtml(room.code)}</span>
+        </div>
+        <div class="mp-banner-actions">
+          <span class="player-score-pill">${myScore} pts</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-player-leave">Leave</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card question-stage" aria-live="polite">
+      ${questionHtml}
+    </section>
+
+    <section class="card">
+      <h2 class="section-title">Live Leaderboard</h2>
+      <div class="player-leaderboard">
+        ${sortedTeams
+          .map(
+            (t, idx) => `
+            <div class="player-lb-row ${t.id === mp.player.teamId ? 'is-me' : ''}">
+              <div class="player-lb-left">
+                <span>#${idx + 1}</span>
+                <span class="team-dot" style="background:${escapeHtml(t.color)}"></span>
+                <span>${escapeHtml(t.name)}</span>
+              </div>
+              <span class="player-lb-score">${t.score}</span>
+            </div>
+          `
+          )
+          .join('')}
+      </div>
+    </section>
+  `;
+
+  document.getElementById('btn-player-leave')?.addEventListener('click', () => {
+    stopPlayerPolling();
+    mp.player.code = '';
+    mp.player.playerId = null;
+    mp.player.playerToken = null;
+    mp.player.teamId = null;
+    mp.player.room = null;
+    clearPlayerSession();
+    renderPlayerView();
+  });
+
+  container.querySelectorAll('[data-player-choice]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (mp.player.submitting) return;
+      const idx = Number(btn.getAttribute('data-player-choice'));
+      mp.player.submitting = true;
+      try {
+        const res = await submitPlayerAnswer(mp.player.code, {
+          playerId: mp.player.playerId,
+          playerToken: mp.player.playerToken,
+          choiceIndex: idx,
+          roundId: room.roundId
+        });
+        if (res.room) {
+          mp.player.room = res.room;
+        }
+        renderPlayerView();
+      } catch (err) {
+        showToast(err.message || 'Could not submit answer.');
+      } finally {
+        mp.player.submitting = false;
+      }
+    });
+  });
+}
+
 function renderAll() {
   renderHeaderAndBadges();
+  renderHostMpBanner();
   renderScoreboardStrip();
   renderPlayControls();
   renderQuestionStage();
   renderTeamsTab();
   renderLogsTab();
   renderAdminTab();
+  renderPlayerView();
 }
 
 /* ---------------- NAVIGATION & EVENTS ---------------- */
@@ -1094,6 +1734,14 @@ function switchTab(tabName) {
 }
 
 function bindEvents() {
+  document.getElementById('btn-open-player-mode')?.addEventListener('click', () => {
+    if (mp.mode === 'player') {
+      exitPlayerMode();
+    } else {
+      enterPlayerMode();
+    }
+  });
+
   // Bottom Nav
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
@@ -1191,6 +1839,31 @@ function bindEvents() {
   });
 
   // Admin Settings
+  document.getElementById('setting-buzzer-mode')?.addEventListener('change', async (e) => {
+    const enabled = e.target.value !== 'non-buzzer';
+    let closedActiveRoom = false;
+    if (!enabled && mp.host.code) {
+      const code = mp.host.code;
+      const token = mp.host.hostToken;
+      closedActiveRoom = true;
+      stopHostRoomLocal();
+      try {
+        await closeHostRoom(code, token);
+      } catch {
+        // ignore if already expired
+      }
+    }
+    commitState({
+      ...state,
+      settings: { ...state.settings, buzzerMode: enabled }
+    });
+    if (closedActiveRoom) {
+      showToast('Switched to Non-Buzzer Mode. Live room closed.');
+    } else {
+      showToast(enabled ? 'Buzzer Mode enabled.' : 'Non-Buzzer Mode enabled (Host only).');
+    }
+  });
+
   document.getElementById('setting-scoring-mode')?.addEventListener('change', (e) => {
     commitState({
       ...state,
@@ -1322,6 +1995,51 @@ async function init() {
     const data = await res.json();
     baseCategories = Array.isArray(data.categories) ? data.categories : [];
     baseQuestions = Array.isArray(data.questions) ? data.questions : [];
+
+    const params = new URLSearchParams(window.location.search);
+    const joinParam = (params.get('join') || '').trim().toUpperCase();
+
+    if (joinParam) {
+      const savedPlayer = loadPlayerSession();
+      if (savedPlayer && savedPlayer.code === joinParam && savedPlayer.playerId) {
+        try {
+          const roomRes = await fetchRoom(joinParam, { playerId: savedPlayer.playerId });
+          if (roomRes.room) {
+            mp.player.code = savedPlayer.code;
+            mp.player.playerId = savedPlayer.playerId;
+            mp.player.playerToken = savedPlayer.playerToken;
+            mp.player.teamId = savedPlayer.teamId;
+            mp.player.name = savedPlayer.name;
+            mp.player.room = roomRes.room;
+          }
+        } catch {
+          clearPlayerSession();
+        }
+      }
+      enterPlayerMode(joinParam);
+      return;
+    }
+
+    const savedHost = loadHostSession();
+    if (savedHost && savedHost.code && savedHost.hostToken) {
+      try {
+        const roomRes = await fetchRoom(savedHost.code, { hostToken: savedHost.hostToken });
+        if (roomRes.room) {
+          mp.host.code = savedHost.code;
+          mp.host.hostToken = savedHost.hostToken;
+          mp.host.players = roomRes.room.players || [];
+          mp.host.responses = roomRes.room.responses || [];
+          mp.host.roundId = roomRes.room.roundId || makeId('round');
+          mp.host.scoredRoundId = roomRes.room.scoredRoundId || null;
+          state = mergeRoomTeams(state, roomRes.room.teams || []);
+          saveState(state);
+          startHostPolling();
+        }
+      } catch {
+        clearHostSession();
+      }
+    }
+
     renderAll();
   } catch (err) {
     const stage = document.getElementById('question-stage');

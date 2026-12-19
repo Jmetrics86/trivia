@@ -1,0 +1,17 @@
+{
+  "name": "iron-valor-trivia",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Iron Valor CrossFit multiplayer trivia host and player web app for Vercel",
+  "scripts": {
+    "dev": "node dev-server.mjs",
+    "test": "node --test tests/state.test.mjs tests/multiplayer.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.9.0"
+  }
+}

@@ -29,12 +29,21 @@
           <p class="brand-subtitle">Delray Beach • Host &amp; Scoreboard</p>
         </div>
       </div>
-      <span class="header-pill" id="deck-counter-pill" aria-live="polite">0 / 0 left</span>
+      <div class="header-actions">
+        <button type="button" class="btn btn-ghost btn-sm header-join-btn" id="btn-open-player-mode">
+          Join Room
+        </button>
+        <span class="header-pill" id="deck-counter-pill" aria-live="polite">0 / 0 left</span>
+      </div>
     </header>
 
     <main class="app-main" id="app-main">
+      <!-- PLAYER MODE VIEW -->
+      <section class="player-view" id="player-view" aria-label="Player Mode" hidden></section>
+
       <!-- PLAY TAB -->
       <section class="tab-panel active" id="tab-play" aria-label="Play Trivia">
+        <section class="card mp-banner" id="host-mp-banner" aria-label="Multiplayer Room"></section>
         <div class="scoreboard-strip" id="play-scoreboard" aria-label="Live Team Scores"></div>
 
         <section class="card controls-card" id="controls-card">
@@ -131,6 +140,17 @@
         <section class="card">
           <h2 class="section-title">Game Rules</h2>
           <div class="settings-list">
+            <div class="setting-row setting-row-stacked">
+              <div>
+                <div class="setting-label">Play Mode</div>
+                <div class="setting-help">Buzzer Mode lets teams join &amp; answer on their phones; Non-Buzzer Mode hides Live Room controls for single-device hosting</div>
+              </div>
+              <select id="setting-buzzer-mode" class="select" aria-label="Play mode">
+                <option value="buzzer">Buzzer Mode (Live Phones)</option>
+                <option value="non-buzzer">Non-Buzzer Mode (Host Only)</option>
+              </select>
+            </div>
+
             <div class="setting-row setting-row-stacked">
               <div>
                 <div class="setting-label">Scoring Mode</div>

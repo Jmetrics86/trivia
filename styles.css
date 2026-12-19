@@ -1573,3 +1573,343 @@ textarea:focus-visible {
     text-align: left;
   }
 }
+
+
+/* ---------------- MULTIPLAYER HOST & PLAYER UI ---------------- */
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.header-join-btn {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--white);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border-radius: 999px;
+}
+
+.header-join-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.header-join-btn[hidden],
+.mp-banner[hidden] {
+  display: none;
+}
+
+.mp-banner {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.mp-banner-idle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mp-banner-title {
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--navy-deep);
+}
+
+.mp-banner-sub {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.mp-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mp-banner-live {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mp-live-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mp-code-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mp-live-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 4px rgba(22, 117, 82, 0.18);
+}
+
+.mp-room-code {
+  font-size: 1.15rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: var(--navy-deep);
+  background: var(--bone);
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--stone-dark);
+}
+
+.mp-players-pill {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--navy);
+  background: rgba(81, 141, 158, 0.14);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.live-responses-panel {
+  margin-top: 12px;
+  padding: 12px;
+  background: var(--bone);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--stone-dark);
+}
+
+.live-responses-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.live-responses-title {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--navy-deep);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.live-responses-count {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.live-response-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.live-resp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--white);
+  border: 1px solid var(--stone-dark);
+  color: var(--navy-deep);
+}
+
+.live-resp-chip.is-correct {
+  background: var(--success-bg);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.live-resp-chip.is-wrong {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+/* Player Mode View */
+.player-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 24px;
+}
+
+.player-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.player-identity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+  font-size: 0.9rem;
+  color: var(--navy-deep);
+}
+
+.player-score-pill {
+  font-weight: 900;
+  font-size: 0.95rem;
+  color: var(--crimson);
+  background: var(--bone);
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--stone-dark);
+}
+
+.player-code-input {
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  font-weight: 900;
+  font-size: 1.2rem;
+  text-align: center;
+}
+
+.player-status-banner {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+  font-size: 0.9rem;
+  text-align: center;
+  background: var(--bone);
+  color: var(--navy-deep);
+  border: 1px solid var(--stone-dark);
+}
+
+.player-status-banner.is-locked {
+  background: rgba(81, 141, 158, 0.14);
+  border-color: var(--steel);
+  color: var(--navy-deep);
+}
+
+.player-status-banner.is-correct {
+  background: var(--success-bg);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.player-status-banner.is-wrong {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.player-leaderboard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.player-lb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bone);
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+.player-lb-row.is-me {
+  border: 2px solid var(--navy);
+  background: var(--white);
+}
+
+.player-lb-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.player-lb-score {
+  font-weight: 900;
+  color: var(--navy-deep);
+}
+
+.live-resp-rank {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 900;
+  color: var(--navy);
+  background: rgba(81, 141, 158, 0.16);
+  padding: 1px 5px;
+  border-radius: 999px;
+}
+
+.live-resp-chip.is-correct .live-resp-rank {
+  color: var(--success);
+  background: rgba(22, 117, 82, 0.16);
+}
+
+.live-resp-chip.is-wrong .live-resp-rank {
+  color: var(--danger);
+  background: rgba(168, 48, 45, 0.14);
+}
+
+@media (max-width: 440px) {
+  .app-header {
+    padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
+    gap: 8px;
+  }
+
+  .brand-lockup {
+    gap: 8px;
+  }
+
+  .logo-badge {
+    width: 38px;
+    height: 38px;
+  }
+
+  .brand-title {
+    font-size: 0.88rem;
+    letter-spacing: 0.03em;
+  }
+
+  .brand-subtitle {
+    font-size: 0.66rem;
+    white-space: nowrap;
+  }
+
+  .header-actions {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+
+  .header-join-btn,
+  .header-pill {
+    font-size: 0.66rem;
+    padding: 4px 8px;
+    line-height: 1.1;
+  }
+
+  .header-join-btn {
+    min-height: 0;
+  }
+}
+

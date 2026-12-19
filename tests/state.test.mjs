@@ -245,3 +245,20 @@ test('manual score edits, custom questions, backup import/export, and CSV logs w
   state = clearLogs(state);
   assert.equal(state.logs.length, 1);
 });
+
+test('buzzerMode defaults to true and persists across backup/restore', () => {
+  const initial = createInitialState();
+  assert.equal(initial.settings.buzzerMode, true);
+
+  const nonBuzzer = {
+    ...initial,
+    settings: { ...initial.settings, buzzerMode: false }
+  };
+  const restored = importBackup(exportBackup(nonBuzzer));
+  assert.equal(restored.settings.buzzerMode, false);
+
+  const legacy = { ...initial, settings: { scoringMode: 'flat', flatPoints: 150 } };
+  const sanitizedLegacy = importBackup(exportBackup(legacy));
+  assert.equal(sanitizedLegacy.settings.buzzerMode, true);
+});
+

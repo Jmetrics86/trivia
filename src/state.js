@@ -59,7 +59,8 @@ export function createInitialState() {
       flatPoints: 100,
       wrongPenalty: false,
       autoRotateTeam: true,
-      showChoicesByDefault: true
+      showChoicesByDefault: true,
+      buzzerMode: true
     }
   };
 }
@@ -137,7 +138,8 @@ export function sanitizeState(raw) {
       wrongPenalty: Boolean(settingsRaw.wrongPenalty),
       autoRotateTeam: settingsRaw.autoRotateTeam !== undefined ? Boolean(settingsRaw.autoRotateTeam) : true,
       showChoicesByDefault:
-        settingsRaw.showChoicesByDefault !== undefined ? Boolean(settingsRaw.showChoicesByDefault) : true
+        settingsRaw.showChoicesByDefault !== undefined ? Boolean(settingsRaw.showChoicesByDefault) : true,
+      buzzerMode: settingsRaw.buzzerMode !== undefined ? Boolean(settingsRaw.buzzerMode) : true
     }
   };
 }
@@ -580,4 +582,113 @@ export function logsToCsv(logs) {
     entry.newScore ?? ''
   ]);
   return [header, ...rows].map((row) => row.map(escape).join(',')).join('\n');
+}
+
+/** Merge newly-joined player teams from a multiplayer room into local host state. */
+export function mergeRoomTeams(state, serverTeams = []) {
+  if (!Array.isArray(serverTeams) || serverTeams.length === 0) return state;
+  const existingIds = new Set(state.teams.map((t) => t.id));
+  const additions = serverTeams
+    .filter((t) => t && typeof t.id === 'string' && !existingIds.has(t.id))
+    .map((t, idx) => ({
+      id: t.id,
+      name: String(t.name || `Team ${state.teams.length + idx + 1}`).trim().slice(0, 32),
+      color: typeof t.color === 'string' ? t.color : TEAM_COLORS[(state.teams.length + idx) % TEAM_COLORS.length].hex,
+      score: Number.isFinite(Number(t.score)) ? Math.trunc(Number(t.score)) : 0
+    }));
+
+  if (additions.length === 0) return state;
+
+  let logs = state.logs;
+  for (const team of additions) {
+    logs = appendLog(logs, {
+      type: 'system',
+      teamId: team.id,
+      teamName: team.name,
+      category: null,
+      questionId: null,
+      questionText: `Player joined as "${team.name}".`,
+      delta: 0,
+      newScore: team.score
+    });
+  }
+
+  return {
+    ...state,
+    teams: [...state.teams, ...additions],
+    activeTeamId: state.activeTeamId || additions[0].id,
+    logs
+  };
+}
+
+/** Score all team responses for a multiplayer round and log each team's outcome. */
+export function scoreMultiplayerRound(state, { question, responses = [] }) {
+  if (!question) {
+    return { state, summary: { correctCount: 0, wrongCount: 0, totalResponses: 0 } };
+  }
+
+  const pts = getQuestionPoints(question, state.settings);
+  // One scored response per team (earliest response wins if multiple players share a team)
+  const sorted = [...responses].sort((a, b) =>
+    String(a.answeredAt || '').localeCompare(String(b.answeredAt || ''))
+  );
+  const byTeam = new Map();
+  for (const r of sorted) {
+    if (r && r.teamId && !byTeam.has(r.teamId)) {
+      byTeam.set(r.teamId, r);
+    }
+  }
+
+  let correctCount = 0;
+  let wrongCount = 0;
+  let teams = [...state.teams];
+  let logs = state.logs;
+
+  for (const [teamId, resp] of byTeam.entries()) {
+    const idx = teams.findIndex((t) => t.id === teamId);
+    if (idx === -1) continue;
+    const isCorrect = resp.choiceIndex === question.answerIndex;
+    let delta = 0;
+    if (isCorrect) {
+      delta = pts;
+      correctCount += 1;
+    } else {
+      wrongCount += 1;
+      if (state.settings.wrongPenalty) {
+        delta = -pts;
+      }
+    }
+
+    const updatedTeam = { ...teams[idx], score: teams[idx].score + delta };
+    teams[idx] = updatedTeam;
+
+    logs = appendLog(logs, {
+      type: isCorrect ? 'correct' : 'wrong',
+      teamId: updatedTeam.id,
+      teamName: updatedTeam.name,
+      category: question.category,
+      questionId: question.id,
+      questionText: `${question.question} (Live: ${resp.playerName || updatedTeam.name})`,
+      delta,
+      newScore: updatedTeam.score
+    });
+  }
+
+  const askedIds = state.askedIds.includes(question.id)
+    ? state.askedIds
+    : [...state.askedIds, question.id];
+
+  return {
+    state: {
+      ...state,
+      teams,
+      askedIds,
+      logs
+    },
+    summary: {
+      correctCount,
+      wrongCount,
+      totalResponses: byTeam.size
+    }
+  };
 }
