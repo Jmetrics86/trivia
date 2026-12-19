@@ -1921,3 +1921,83 @@ textarea:focus-visible {
   }
 }
 
+
+/* JS toggles [hidden] on these; their display rules would otherwise override it */
+.bottom-nav[hidden],
+.player-view[hidden] {
+  display: none;
+}
+
+/* ==========================================================================
+   Desktop layout (>= 900px) — additive only.
+   Everything below 900px (phones, tablets) is untouched by this block.
+   [hidden] always wins: grid displays are applied only via :not([hidden]).
+   ========================================================================== */
+@media (min-width: 900px) {
+  .app-shell {
+    max-width: 1120px;
+  }
+
+  .bottom-nav {
+    max-width: 1120px;
+  }
+
+  .app-main {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+
+  /* Play tab: question on the left, scores + controls on the right */
+  #tab-play:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr);
+    /* 4th 1fr row absorbs the tall question card so sidebar cards stay packed */
+    grid-template-rows: auto auto auto 1fr;
+    align-items: start;
+    gap: 14px;
+  }
+
+  #tab-play > #question-stage {
+    grid-column: 1;
+    grid-row: 1 / span 4;
+  }
+
+  #tab-play > #host-mp-banner,
+  #tab-play > #play-scoreboard,
+  #tab-play > #controls-card {
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  #tab-play > .scoreboard-strip.scoreboard-scrollable {
+    max-height: 320px;
+  }
+
+  #tab-play .q-prompt {
+    font-size: 1.3rem;
+  }
+
+  /* Teams: two-column team cards */
+  #tab-teams .teams-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  /* Admin: cards side by side */
+  #tab-admin:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 14px;
+  }
+
+  /* Logs + player view: keep the phone-style column, just centered and a bit wider */
+  #tab-logs:not([hidden]),
+  .player-view:not([hidden]) {
+    width: 100%;
+    max-width: 760px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
