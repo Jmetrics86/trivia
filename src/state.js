@@ -60,7 +60,8 @@ export function createInitialState() {
       wrongPenalty: false,
       autoRotateTeam: true,
       showChoicesByDefault: true,
-      buzzerMode: true
+      buzzerMode: true,
+      autoScoreLiveRound: true
     }
   };
 }
@@ -139,7 +140,9 @@ export function sanitizeState(raw) {
       autoRotateTeam: settingsRaw.autoRotateTeam !== undefined ? Boolean(settingsRaw.autoRotateTeam) : true,
       showChoicesByDefault:
         settingsRaw.showChoicesByDefault !== undefined ? Boolean(settingsRaw.showChoicesByDefault) : true,
-      buzzerMode: settingsRaw.buzzerMode !== undefined ? Boolean(settingsRaw.buzzerMode) : true
+      buzzerMode: settingsRaw.buzzerMode !== undefined ? Boolean(settingsRaw.buzzerMode) : true,
+      autoScoreLiveRound:
+        settingsRaw.autoScoreLiveRound !== undefined ? Boolean(settingsRaw.autoScoreLiveRound) : true
     }
   };
 }

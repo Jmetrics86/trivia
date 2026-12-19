@@ -260,5 +260,19 @@ test('buzzerMode defaults to true and persists across backup/restore', () => {
   const legacy = { ...initial, settings: { scoringMode: 'flat', flatPoints: 150 } };
   const sanitizedLegacy = importBackup(exportBackup(legacy));
   assert.equal(sanitizedLegacy.settings.buzzerMode, true);
+  assert.equal(sanitizedLegacy.settings.autoScoreLiveRound, true);
 });
+
+test('autoScoreLiveRound defaults to true and persists across backup/restore', () => {
+  const initial = createInitialState();
+  assert.equal(initial.settings.autoScoreLiveRound, true);
+
+  const manualOnly = {
+    ...initial,
+    settings: { ...initial.settings, autoScoreLiveRound: false }
+  };
+  const restored = importBackup(exportBackup(manualOnly));
+  assert.equal(restored.settings.autoScoreLiveRound, false);
+});
+
 

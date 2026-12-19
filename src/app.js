@@ -218,6 +218,37 @@ function stopHostRoomLocal() {
   renderAll();
 }
 
+function finalizeLiveRound(question, { auto = false } = {}) {
+  if (!mp.host.code || !question || !mp.host.roundId) return false;
+  if (mp.host.scoredRoundId === mp.host.roundId) return false;
+  ui.choicesShown = true;
+  ui.revealed = true;
+  mp.host.scoredRoundId = mp.host.roundId;
+  const { state: next, summary } = scoreMultiplayerRound(state, {
+    question,
+    responses: mp.host.responses
+  });
+  commitState(next);
+  const prefix = auto
+    ? `All ${mp.host.players.length} answered! Auto-scored`
+    : 'Scored';
+  showToast(
+    `${prefix} ${summary.totalResponses} team(s): ${summary.correctCount} right, ${summary.wrongCount} wrong.`
+  );
+  return true;
+}
+
+function maybeAutoScoreLiveRound() {
+  if (!state.settings.autoScoreLiveRound) return false;
+  if (!mp.host.code || !mp.host.roundId) return false;
+  if (mp.host.scoredRoundId === mp.host.roundId) return false;
+  const q = getCurrentQuestion();
+  if (!q) return false;
+  if (mp.host.players.length === 0) return false;
+  if (mp.host.responses.length < mp.host.players.length) return false;
+  return finalizeLiveRound(q, { auto: true });
+}
+
 async function pollHostOnce() {
   if (!mp.host.code || !mp.host.hostToken || mp.mode !== 'host') return;
   if (document.hidden || mp.host.pollInFlight) return;
@@ -236,10 +267,13 @@ async function pollHostOnce() {
     if (teamsChanged) {
       state = merged;
       saveState(state);
+      if (maybeAutoScoreLiveRound()) return;
       renderAll();
       syncHostToRoom();
       return;
     }
+
+    if (maybeAutoScoreLiveRound()) return;
 
     const nextPlayersSig = JSON.stringify(mp.host.players.map((p) => p.id));
     const nextRespSig = JSON.stringify(mp.host.responses.map((r) => `${r.playerId}:${r.choiceIndex}`));
@@ -859,6 +893,26 @@ function renderQuestionStage() {
     ? '<span class="steal-hint">Open for Steal!</span>'
     : '';
 
+  const isLiveScored = Boolean(mp.host.code && mp.host.scoredRoundId === mp.host.roundId);
+  const autoScoreHint =
+    mp.host.code && !isLiveScored && state.settings.autoScoreLiveRound && mp.host.players.length > 0
+      ? `<div class="setting-help">Auto-scores as soon as all ${mp.host.players.length} player${mp.host.players.length === 1 ? '' : 's'} answer.</div>`
+      : '';
+
+  const liveActionHtml = isLiveScored
+    ? `
+      <div class="setting-help">Live round scored automatically!</div>
+      <button type="button" class="btn btn-primary btn-sm btn-full" id="btn-mp-next-question">Next Question →</button>
+    `
+    : mp.host.responses.length > 0
+      ? `
+        ${autoScoreHint}
+        <button type="button" class="btn btn-primary btn-sm btn-full" id="btn-score-live-round">
+          ${state.settings.autoScoreLiveRound ? 'Reveal &amp; Score Early' : 'Reveal &amp; Score All Live Answers'}
+        </button>
+      `
+      : autoScoreHint;
+
   const liveResponsesHtml = mp.host.code
     ? `
       <div class="live-responses-panel">
@@ -882,34 +936,12 @@ function renderQuestionStage() {
                   .join('')
           }
         </div>
-        ${
-          mp.host.responses.length > 0 && mp.host.scoredRoundId !== mp.host.roundId
-            ? `<button type="button" class="btn btn-primary btn-sm btn-full" id="btn-score-live-round">Reveal &amp; Score All Live Answers</button>`
-            : mp.host.scoredRoundId === mp.host.roundId
-              ? '<div class="setting-help">Live round scored! Pull a new question when ready.</div>'
-              : ''
-        }
+        ${liveActionHtml}
       </div>
     `
     : '';
 
-  stage.innerHTML = `
-    <div class="q-meta-row">
-      <div class="badge-group">
-        <span class="badge badge-cat">${escapeHtml(catName)}</span>
-        <span class="badge badge-${diffKey}">${escapeHtml(ptsBadgeText)}</span>
-        ${q.custom ? '<span class="badge badge-custom">Custom</span>' : ''}
-      </div>
-      <button type="button" class="btn btn-ghost btn-sm" id="btn-skip-question">Skip</button>
-    </div>
-
-    <p class="q-prompt">${escapeHtml(q.question)}</p>
-
-    ${choicesHtml}
-    ${revealBarHtml}
-    ${explanationHtml}
-    ${liveResponsesHtml}
-
+  const awardPanelInner = `
     <div class="award-panel">
       <div class="award-header">
         <span class="award-label">Score for Team</span>
@@ -927,12 +959,45 @@ function renderQuestionStage() {
     </div>
   `;
 
+  const awardSectionHtml = mp.host.code
+    ? `
+      <details class="manual-score-details">
+        <summary class="manual-score-summary">Manual Score Override</summary>
+        ${awardPanelInner}
+      </details>
+    `
+    : awardPanelInner;
+
+  stage.innerHTML = `
+    <div class="q-meta-row">
+      <div class="badge-group">
+        <span class="badge badge-cat">${escapeHtml(catName)}</span>
+        <span class="badge badge-${diffKey}">${escapeHtml(ptsBadgeText)}</span>
+        ${q.custom ? '<span class="badge badge-custom">Custom</span>' : ''}
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-skip-question">Skip</button>
+    </div>
+
+    <p class="q-prompt">${escapeHtml(q.question)}</p>
+
+    ${choicesHtml}
+    ${revealBarHtml}
+    ${explanationHtml}
+    ${liveResponsesHtml}
+    ${awardSectionHtml}
+  `;
+
   stage.querySelectorAll('[data-choice]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.getAttribute('data-choice'));
       ui.pickedChoiceIndex = idx;
+      if (mp.host.code && mp.host.responses.length > 0 && mp.host.scoredRoundId !== mp.host.roundId) {
+        finalizeLiveRound(q, { auto: false });
+        return;
+      }
       ui.revealed = true;
       renderQuestionStage();
+      if (mp.host.code) syncHostToRoom();
     });
   });
 
@@ -943,6 +1008,10 @@ function renderQuestionStage() {
   });
 
   document.getElementById('btn-reveal-answer')?.addEventListener('click', () => {
+    if (mp.host.code && mp.host.responses.length > 0 && mp.host.scoredRoundId !== mp.host.roundId) {
+      finalizeLiveRound(q, { auto: false });
+      return;
+    }
     ui.choicesShown = true;
     ui.revealed = true;
     renderQuestionStage();
@@ -950,17 +1019,11 @@ function renderQuestionStage() {
   });
 
   document.getElementById('btn-score-live-round')?.addEventListener('click', () => {
-    ui.choicesShown = true;
-    ui.revealed = true;
-    mp.host.scoredRoundId = mp.host.roundId;
-    const { state: next, summary } = scoreMultiplayerRound(state, {
-      question: q,
-      responses: mp.host.responses
-    });
-    commitState(next);
-    showToast(
-      `Scored ${summary.totalResponses} team(s): ${summary.correctCount} right, ${summary.wrongCount} wrong.`
-    );
+    finalizeLiveRound(q, { auto: false });
+  });
+
+  document.getElementById('btn-mp-next-question')?.addEventListener('click', () => {
+    pullNextQuestion();
   });
 
   stage.querySelectorAll('[data-award-team]').forEach((btn) => {
@@ -1266,6 +1329,7 @@ function renderLogsTab() {
 
 function renderAdminTab() {
   const buzzerMode = document.getElementById('setting-buzzer-mode');
+  const autoScoreLiveToggle = document.getElementById('setting-auto-score-live');
   const scoringMode = document.getElementById('setting-scoring-mode');
   const flatRow = document.getElementById('flat-points-row');
   const flatInput = document.getElementById('setting-flat-points');
@@ -1274,6 +1338,7 @@ function renderAdminTab() {
   const showChoicesToggle = document.getElementById('setting-show-choices');
 
   if (buzzerMode) buzzerMode.value = state.settings.buzzerMode ? 'buzzer' : 'non-buzzer';
+  if (autoScoreLiveToggle) autoScoreLiveToggle.checked = state.settings.autoScoreLiveRound;
   if (scoringMode) scoringMode.value = state.settings.scoringMode;
   if (flatRow) flatRow.hidden = state.settings.scoringMode !== 'flat';
   if (flatInput) flatInput.value = String(state.settings.flatPoints);
@@ -1903,6 +1968,10 @@ function bindEvents() {
   document.getElementById('setting-flat-points')?.addEventListener('change', (e) => {
     const val = Math.max(1, Math.min(10000, Math.trunc(Number(e.target.value) || 100)));
     commitState({ ...state, settings: { ...state.settings, flatPoints: val } });
+  });
+
+  document.getElementById('setting-auto-score-live')?.addEventListener('change', (e) => {
+    commitState({ ...state, settings: { ...state.settings, autoScoreLiveRound: e.target.checked } });
   });
 
   document.getElementById('setting-wrong-penalty')?.addEventListener('change', (e) => {
