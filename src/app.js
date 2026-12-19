@@ -239,7 +239,7 @@ function finalizeLiveRound(question, { auto = false } = {}) {
 }
 
 function maybeAutoScoreLiveRound() {
-  if (!state.settings.autoScoreLiveRound) return false;
+  if (!state.settings.autoRevealWhenAllAnswered) return false;
   if (!mp.host.code || !mp.host.roundId) return false;
   if (mp.host.scoredRoundId === mp.host.roundId) return false;
   const q = getCurrentQuestion();
@@ -894,21 +894,27 @@ function renderQuestionStage() {
     : '';
 
   const isLiveScored = Boolean(mp.host.code && mp.host.scoredRoundId === mp.host.roundId);
+  const allPlayersAnswered =
+    mp.host.players.length > 0 && mp.host.responses.length >= mp.host.players.length;
   const autoScoreHint =
-    mp.host.code && !isLiveScored && state.settings.autoScoreLiveRound && mp.host.players.length > 0
-      ? `<div class="setting-help">Auto-scores as soon as all ${mp.host.players.length} player${mp.host.players.length === 1 ? '' : 's'} answer.</div>`
+    mp.host.code && !isLiveScored && mp.host.players.length > 0
+      ? state.settings.autoRevealWhenAllAnswered
+        ? `<div class="setting-help">Auto-reveals &amp; scores once all ${mp.host.players.length} player${mp.host.players.length === 1 ? '' : 's'} answer.</div>`
+        : allPlayersAnswered
+          ? `<div class="setting-help">All ${mp.host.players.length} player${mp.host.players.length === 1 ? '' : 's'} answered — ready to reveal &amp; score!</div>`
+          : ''
       : '';
 
   const liveActionHtml = isLiveScored
     ? `
-      <div class="setting-help">Live round scored automatically!</div>
+      <div class="setting-help">Live round scored!</div>
       <button type="button" class="btn btn-primary btn-sm btn-full" id="btn-mp-next-question">Next Question →</button>
     `
     : mp.host.responses.length > 0
       ? `
         ${autoScoreHint}
         <button type="button" class="btn btn-primary btn-sm btn-full" id="btn-score-live-round">
-          ${state.settings.autoScoreLiveRound ? 'Reveal &amp; Score Early' : 'Reveal &amp; Score All Live Answers'}
+          ${state.settings.autoRevealWhenAllAnswered ? 'Reveal &amp; Score Early' : 'Reveal &amp; Score All Live Answers'}
         </button>
       `
       : autoScoreHint;
@@ -1338,7 +1344,7 @@ function renderAdminTab() {
   const showChoicesToggle = document.getElementById('setting-show-choices');
 
   if (buzzerMode) buzzerMode.value = state.settings.buzzerMode ? 'buzzer' : 'non-buzzer';
-  if (autoScoreLiveToggle) autoScoreLiveToggle.checked = state.settings.autoScoreLiveRound;
+  if (autoScoreLiveToggle) autoScoreLiveToggle.checked = state.settings.autoRevealWhenAllAnswered;
   if (scoringMode) scoringMode.value = state.settings.scoringMode;
   if (flatRow) flatRow.hidden = state.settings.scoringMode !== 'flat';
   if (flatInput) flatInput.value = String(state.settings.flatPoints);
@@ -1971,7 +1977,7 @@ function bindEvents() {
   });
 
   document.getElementById('setting-auto-score-live')?.addEventListener('change', (e) => {
-    commitState({ ...state, settings: { ...state.settings, autoScoreLiveRound: e.target.checked } });
+    commitState({ ...state, settings: { ...state.settings, autoRevealWhenAllAnswered: e.target.checked } });
   });
 
   document.getElementById('setting-wrong-penalty')?.addEventListener('change', (e) => {

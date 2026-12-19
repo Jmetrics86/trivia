@@ -61,7 +61,7 @@ export function createInitialState() {
       autoRotateTeam: true,
       showChoicesByDefault: true,
       buzzerMode: true,
-      autoScoreLiveRound: true
+      autoRevealWhenAllAnswered: false
     }
   };
 }
@@ -141,8 +141,7 @@ export function sanitizeState(raw) {
       showChoicesByDefault:
         settingsRaw.showChoicesByDefault !== undefined ? Boolean(settingsRaw.showChoicesByDefault) : true,
       buzzerMode: settingsRaw.buzzerMode !== undefined ? Boolean(settingsRaw.buzzerMode) : true,
-      autoScoreLiveRound:
-        settingsRaw.autoScoreLiveRound !== undefined ? Boolean(settingsRaw.autoScoreLiveRound) : true
+      autoRevealWhenAllAnswered: Boolean(settingsRaw.autoRevealWhenAllAnswered)
     }
   };
 }
