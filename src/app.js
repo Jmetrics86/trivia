@@ -129,6 +129,7 @@ function getTeamRankMap() {
 
 const mp = {
   mode: 'host', // 'host' | 'player'
+  playerLocked: false,
   host: {
     code: null,
     hostToken: null,
@@ -1489,8 +1490,11 @@ function renderHostMpBanner() {
   });
 }
 
-function enterPlayerMode(prefillCode = '') {
+function enterPlayerMode(prefillCode = '', { lockToPlayer = false } = {}) {
   mp.mode = 'player';
+  if (lockToPlayer) {
+    mp.playerLocked = true;
+  }
   if (prefillCode) {
     mp.player.joinCodeInput = prefillCode.toUpperCase();
   }
@@ -1501,6 +1505,7 @@ function enterPlayerMode(prefillCode = '') {
 }
 
 function exitPlayerMode() {
+  if (mp.playerLocked) return;
   stopPlayerPolling();
   mp.mode = 'host';
   if (mp.host.code) {
@@ -1514,14 +1519,20 @@ function renderPlayerView() {
   const bottomNav = document.querySelector('.bottom-nav');
   const modeBtn = document.getElementById('btn-open-player-mode');
   const deckPill = document.getElementById('deck-counter-pill');
+  const subtitle = document.querySelector('.brand-subtitle');
 
   const isPlayer = mp.mode === 'player';
   if (container) container.hidden = !isPlayer;
   if (bottomNav) bottomNav.hidden = isPlayer;
   if (deckPill) deckPill.hidden = isPlayer;
+  if (subtitle) {
+    subtitle.textContent = isPlayer
+      ? 'Delray Beach • Live Player'
+      : 'Delray Beach • Host & Scoreboard';
+  }
   if (modeBtn) {
     modeBtn.textContent = isPlayer ? 'Host Mode' : 'Join Room';
-    modeBtn.hidden = !isPlayer && !state.settings.buzzerMode;
+    modeBtn.hidden = (isPlayer && mp.playerLocked) || (!isPlayer && !state.settings.buzzerMode);
   }
 
   document.querySelectorAll('.tab-panel').forEach((panel) => {
@@ -1536,11 +1547,14 @@ function renderPlayerView() {
   if (!isPlayer || !container) return;
 
   if (!mp.player.playerId || !mp.player.room) {
+    const backToHostHtml = mp.playerLocked
+      ? ''
+      : '<button type="button" class="text-link-btn" id="btn-back-to-host">Back to Host</button>';
     container.innerHTML = `
       <section class="card">
         <div class="section-header-row">
           <h2 class="section-title">Join Live Trivia</h2>
-          <button type="button" class="text-link-btn" id="btn-back-to-host">Back to Host</button>
+          ${backToHostHtml}
         </div>
         <form id="player-join-form" class="stack-form">
           <div>
@@ -1619,6 +1633,16 @@ function renderPlayerView() {
         mp.player.teamId = res.teamId;
         mp.player.name = name;
         mp.player.room = res.room;
+        if (!mp.host.code) {
+          mp.playerLocked = true;
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('join', code);
+            window.history.replaceState(null, '', url.toString());
+          } catch {
+            // ignore history errors
+          }
+        }
         savePlayerSession({
           code,
           playerId: res.playerId,
@@ -2094,17 +2118,14 @@ function bindEvents() {
 async function init() {
   bindEvents();
   try {
-    const res = await fetch('./data/questions.json');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    baseCategories = Array.isArray(data.categories) ? data.categories : [];
-    baseQuestions = Array.isArray(data.questions) ? data.questions : [];
-
     const params = new URLSearchParams(window.location.search);
     const joinParam = (params.get('join') || '').trim().toUpperCase();
+    const savedHost = loadHostSession();
+    const savedPlayer = loadPlayerSession();
 
+    // Joiners arriving via a ?join=CODE link are strictly locked to Player Mode
+    // and never download the host question/answer bank.
     if (joinParam) {
-      const savedPlayer = loadPlayerSession();
       if (savedPlayer && savedPlayer.code === joinParam && savedPlayer.playerId) {
         try {
           const roomRes = await fetchRoom(joinParam, { playerId: savedPlayer.playerId });
@@ -2120,11 +2141,35 @@ async function init() {
           clearPlayerSession();
         }
       }
-      enterPlayerMode(joinParam);
+      enterPlayerMode(joinParam, { lockToPlayer: true });
       return;
     }
 
-    const savedHost = loadHostSession();
+    // If this browser has an active player session (and is not hosting), keep it locked in Player Mode on refresh.
+    if ((!savedHost || !savedHost.code) && savedPlayer && savedPlayer.code && savedPlayer.playerId) {
+      try {
+        const roomRes = await fetchRoom(savedPlayer.code, { playerId: savedPlayer.playerId });
+        if (roomRes.room) {
+          mp.player.code = savedPlayer.code;
+          mp.player.playerId = savedPlayer.playerId;
+          mp.player.playerToken = savedPlayer.playerToken;
+          mp.player.teamId = savedPlayer.teamId;
+          mp.player.name = savedPlayer.name;
+          mp.player.room = roomRes.room;
+          enterPlayerMode(savedPlayer.code, { lockToPlayer: true });
+          return;
+        }
+      } catch {
+        clearPlayerSession();
+      }
+    }
+
+    const res = await fetch('./data/questions.json');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    baseCategories = Array.isArray(data.categories) ? data.categories : [];
+    baseQuestions = Array.isArray(data.questions) ? data.questions : [];
+
     if (savedHost && savedHost.code && savedHost.hostToken) {
       try {
         const roomRes = await fetchRoom(savedHost.code, { hostToken: savedHost.hostToken });
