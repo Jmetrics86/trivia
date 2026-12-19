@@ -1964,6 +1964,135 @@ textarea:focus-visible {
   padding-top: 6px;
 }
 
+/* Teams page: Score Summary by Category table + per-card breakdown */
+.score-summary-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.score-summary-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.score-summary-table th,
+.score-summary-table td {
+  padding: 7px 6px;
+  text-align: right;
+  border-bottom: 1px solid var(--stone-dark);
+  white-space: nowrap;
+}
+
+.score-summary-table th {
+  font-size: 0.7rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+  background: var(--bone);
+}
+
+.score-summary-table th:first-child,
+.score-summary-table td:first-child {
+  text-align: left;
+  padding-left: 4px;
+}
+
+.score-summary-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.summary-team-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 800;
+  color: var(--navy-deep);
+  max-width: 150px;
+}
+
+.summary-team-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.summary-rank {
+  font-size: 0.7rem;
+  font-weight: 900;
+  color: var(--text-muted);
+  min-width: 18px;
+}
+
+.summary-rank.is-leader {
+  color: var(--crimson);
+}
+
+.summary-val {
+  font-weight: 700;
+  color: var(--navy-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-val.is-zero {
+  color: var(--text-muted);
+  font-weight: 600;
+  opacity: 0.65;
+}
+
+.summary-val.is-neg {
+  color: var(--crimson);
+}
+
+.summary-total {
+  font-weight: 900;
+  color: var(--navy-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.team-cat-breakdown {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.team-cat-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bone);
+  border: 1px solid var(--stone-dark);
+  font-size: 0.74rem;
+}
+
+.team-cat-chip-label {
+  color: var(--text-muted);
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-cat-chip-val {
+  font-weight: 900;
+  color: var(--navy-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.team-cat-chip-val.is-zero {
+  color: var(--text-muted);
+  font-weight: 700;
+  opacity: 0.65;
+}
+
+.team-cat-chip-val.is-neg {
+  color: var(--crimson);
+}
+
 /* JS toggles [hidden] on these; their display rules would otherwise override it */
 .bottom-nav[hidden],
 .player-view[hidden] {

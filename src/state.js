@@ -694,3 +694,44 @@ export function scoreMultiplayerRound(state, { question, responses = [] }) {
     }
   };
 }
+
+/**
+ * Compute each team's total score and per-category point breakdown from logs
+ * since the last "Reset all team scores to 0." marker.
+ */
+export function getTeamCategoryScores(state, categories = []) {
+  const catIds = categories.map((c) => c.id);
+  const byTeamId = new Map();
+
+  for (const team of state.teams || []) {
+    const byCategory = {};
+    for (const id of catIds) {
+      byCategory[id] = 0;
+    }
+    byTeamId.set(team.id, {
+      teamId: team.id,
+      total: team.score,
+      byCategory,
+      adjustments: 0
+    });
+  }
+
+  for (const entry of state.logs || []) {
+    if (entry.type === 'system' && entry.questionText === 'Reset all team scores to 0.') {
+      break;
+    }
+    if (!entry.teamId || !byTeamId.has(entry.teamId)) continue;
+    const delta = Number(entry.delta) || 0;
+    if (delta === 0) continue;
+    const row = byTeamId.get(entry.teamId);
+    if (entry.category && Object.prototype.hasOwnProperty.call(row.byCategory, entry.category)) {
+      row.byCategory[entry.category] += delta;
+    } else if (entry.category) {
+      row.byCategory[entry.category] = (row.byCategory[entry.category] || 0) + delta;
+    } else {
+      row.adjustments += delta;
+    }
+  }
+
+  return byTeamId;
+}

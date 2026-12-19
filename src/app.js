@@ -13,6 +13,7 @@ import {
   getAllQuestions,
   getAvailableQuestions,
   getQuestionPoints,
+  getTeamCategoryScores,
   importBackup,
   loadState,
   logsToCsv,
@@ -1120,12 +1121,20 @@ function renderColorPicker() {
   });
 }
 
+function shortCategoryLabel(cat) {
+  if (!cat) return '';
+  if (cat.id === 'anatomy') return 'Anatomy';
+  return cat.name;
+}
+
 function renderTeamsTab() {
   renderColorPicker();
+  const summaryEl = document.getElementById('teams-score-summary');
   const list = document.getElementById('teams-list');
   if (!list) return;
 
   if (state.teams.length === 0) {
+    if (summaryEl) summaryEl.hidden = true;
     list.innerHTML = `
       <div class="card question-empty">
         <h3>No Teams Yet</h3>
@@ -1137,6 +1146,55 @@ function renderTeamsTab() {
 
   const rankMap = getTeamRankMap();
   const leaderId = getLeaderTeamId();
+  const catScores = getTeamCategoryScores(state, baseCategories);
+  const hasAdjustments = [...catScores.values()].some((r) => r.adjustments !== 0);
+
+  if (summaryEl) {
+    summaryEl.hidden = false;
+    const sortedTeams = [...state.teams].sort((a, b) => b.score - a.score);
+    summaryEl.innerHTML = `
+      <h2 class="section-title">Score Summary by Category</h2>
+      <div class="score-summary-wrap">
+        <table class="score-summary-table">
+          <thead>
+            <tr>
+              <th>Team</th>
+              ${baseCategories.map((c) => `<th>${escapeHtml(shortCategoryLabel(c))}</th>`).join('')}
+              ${hasAdjustments ? '<th>Adj</th>' : ''}
+              <th>Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sortedTeams
+              .map((team) => {
+                const row = catScores.get(team.id) || { total: team.score, byCategory: {}, adjustments: 0 };
+                const rank = rankMap.get(team.id) ?? 1;
+                const isLeader = team.id === leaderId;
+                const valCell = (v) => {
+                  const cls = v === 0 ? 'is-zero' : v < 0 ? 'is-neg' : '';
+                  return `<td class="summary-val ${cls}">${v}</td>`;
+                };
+                return `
+                  <tr>
+                    <td>
+                      <span class="summary-team-cell">
+                        <span class="summary-rank ${isLeader ? 'is-leader' : ''}">${isLeader ? '★' : `#${rank}`}</span>
+                        <span class="team-dot" style="background:${escapeHtml(team.color)}"></span>
+                        <span class="summary-team-name">${escapeHtml(team.name)}</span>
+                      </span>
+                    </td>
+                    ${baseCategories.map((c) => valCell(row.byCategory[c.id] || 0)).join('')}
+                    ${hasAdjustments ? valCell(row.adjustments) : ''}
+                    <td class="summary-total">${team.score}</td>
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
 
   list.innerHTML = state.teams
     .map((team) => {
@@ -1146,6 +1204,36 @@ function renderTeamsTab() {
       const isLeader = team.id === leaderId;
       const rank = rankMap.get(team.id) ?? 1;
       const initial = (team.name[0] || 'T').toUpperCase();
+      const row = catScores.get(team.id) || { total: team.score, byCategory: {}, adjustments: 0 };
+
+      const catBreakdownHtml = baseCategories.length > 0
+        ? `
+          <div class="team-cat-breakdown" aria-label="Category score breakdown">
+            ${baseCategories
+              .map((c) => {
+                const v = row.byCategory[c.id] || 0;
+                const cls = v === 0 ? 'is-zero' : v < 0 ? 'is-neg' : '';
+                return `
+                  <div class="team-cat-chip">
+                    <span class="team-cat-chip-label">${escapeHtml(shortCategoryLabel(c))}</span>
+                    <span class="team-cat-chip-val ${cls}">${v}</span>
+                  </div>
+                `;
+              })
+              .join('')}
+            ${
+              row.adjustments !== 0
+                ? `
+                  <div class="team-cat-chip">
+                    <span class="team-cat-chip-label">Adjustments</span>
+                    <span class="team-cat-chip-val ${row.adjustments < 0 ? 'is-neg' : ''}">${row.adjustments > 0 ? `+${row.adjustments}` : row.adjustments}</span>
+                  </div>
+                `
+                : ''
+            }
+          </div>
+        `
+        : '';
 
       return `
         <article class="card team-card" data-team-card="${escapeHtml(team.id)}">
@@ -1163,6 +1251,8 @@ function renderTeamsTab() {
             </div>
             <div class="team-card-score">${team.score}</div>
           </div>
+
+          ${catBreakdownHtml}
 
           <div class="delta-row">
             <button type="button" class="btn btn-ghost btn-sm" data-delta="-100">-100</button>

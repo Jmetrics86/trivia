@@ -275,4 +275,55 @@ test('autoRevealWhenAllAnswered defaults to false and persists across backup/res
   assert.equal(restored.settings.autoRevealWhenAllAnswered, true);
 });
 
+test('getTeamCategoryScores breaks down team totals by category and resets after resetScores', async () => {
+  const { getTeamCategoryScores } = await import('../src/state.js');
+  const categories = [
+    { id: 'history', name: 'History' },
+    { id: 'anatomy', name: 'Anatomy & Equipment' },
+    { id: 'music', name: 'Music' },
+    { id: 'food', name: 'Food' }
+  ];
+  let state = createInitialState();
+  const teamA = state.teams[0].id;
+  const teamB = state.teams[1].id;
+
+  state = recordQuestionOutcome(state, {
+    question: { id: 'q1', category: 'history', difficulty: 'easy', points: 100, question: 'H1' },
+    teamId: teamA,
+    isCorrect: true
+  });
+  state = recordQuestionOutcome(state, {
+    question: { id: 'q2', category: 'music', difficulty: 'medium', points: 200, question: 'M1' },
+    teamId: teamA,
+    isCorrect: true
+  });
+  state = recordQuestionOutcome(state, {
+    question: { id: 'q3', category: 'food', difficulty: 'hard', points: 300, question: 'F1' },
+    teamId: teamB,
+    isCorrect: true
+  });
+  state = adjustTeamScore(state, teamA, 50, 'Bonus');
+
+  const summary = getTeamCategoryScores(state, categories);
+  assert.equal(summary.get(teamA).total, 350);
+  assert.equal(summary.get(teamA).byCategory.history, 100);
+  assert.equal(summary.get(teamA).byCategory.music, 200);
+  assert.equal(summary.get(teamA).byCategory.anatomy, 0);
+  assert.equal(summary.get(teamA).byCategory.food, 0);
+  assert.equal(summary.get(teamA).adjustments, 50);
+
+  assert.equal(summary.get(teamB).total, 300);
+  assert.equal(summary.get(teamB).byCategory.food, 300);
+  assert.equal(summary.get(teamB).adjustments, 0);
+
+  // Zeroing scores should reset category breakdown cleanly
+  const zeroed = resetScores(state);
+  const afterReset = getTeamCategoryScores(zeroed, categories);
+  assert.equal(afterReset.get(teamA).total, 0);
+  assert.equal(afterReset.get(teamA).byCategory.history, 0);
+  assert.equal(afterReset.get(teamA).byCategory.music, 0);
+  assert.equal(afterReset.get(teamA).adjustments, 0);
+});
+
+
 
